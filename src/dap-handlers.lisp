@@ -72,7 +72,12 @@
        (lsp-log "DAP request: ~a (seq=~a)" command seq)
        (let ((response (handle-dap-request command seq arguments)))
          (when response
-           (write-lsp-message response *dap-output-stream*))))
+           (write-lsp-message response *dap-output-stream*))
+         ;; The initialized event must follow the initialize response (DAP
+         ;; lifecycle); sending it here guarantees that ordering
+         (when (and response (string= command "initialize"))
+           (send-dap-event "initialized"))))
+      ((string= msg-type "event"))
       (t
        (lsp-log "DAP unknown message type: ~a" msg-type)))))
 
@@ -88,6 +93,8 @@
          (handle-dap-attach seq arguments))
         ((string= command "disconnect")
          (handle-dap-disconnect seq arguments))
+        ((string= command "terminate")
+         (handle-dap-terminate seq arguments))
         ((string= command "setBreakpoints")
          (handle-dap-set-breakpoints seq arguments))
         ((string= command "setFunctionBreakpoints")
@@ -129,34 +136,27 @@
   "Handle DAP initialize request — negotiate capabilities."
   (setf *dap-client-id* (json-get arguments "clientID"))
   (lsp-log "DAP initialize from client: ~a" *dap-client-id*)
-  (let ((response (make-dap-response seq "initialize"
-                    :body (make-json-object
-                           "supportsConfigurationDoneRequest" t
-                           "supportsFunctionBreakpoints" t
-                           "supportsExceptionInfoRequest" t
-                           "supportsEvaluateForHovers" t
-                           "supportsSetVariable" :false
-                           "supportsRestartRequest" :false
-                           "supportsTerminateRequest" t
-                           "supportsCompletionsRequest" :false
-                           "exceptionBreakpointFilters"
-                           (list (make-json-object
-                                  "filter" "all"
-                                  "label" "All Conditions"
-                                  "description" "Break on all CL conditions"
-                                  "default" :false)
-                                 (make-json-object
-                                  "filter" "errors"
-                                  "label" "Errors Only"
-                                  "description" "Break only on errors"
-                                  "default" t))))))
-    ;; Send initialized event after response
-    (bt:make-thread
-     (lambda ()
-       (sleep 0.1)
-       (send-dap-event "initialized"))
-     :name "dap-initialized-sender")
-    response))
+  (make-dap-response seq "initialize"
+    :body (make-json-object
+           "supportsConfigurationDoneRequest" t
+           "supportsFunctionBreakpoints" t
+           "supportsExceptionInfoRequest" t
+           "supportsEvaluateForHovers" t
+           "supportsSetVariable" :false
+           "supportsRestartRequest" :false
+           "supportsTerminateRequest" t
+           "supportsCompletionsRequest" :false
+           "exceptionBreakpointFilters"
+           (list (make-json-object
+                  "filter" "all"
+                  "label" "All Conditions"
+                  "description" "Break on all CL conditions"
+                  "default" :false)
+                 (make-json-object
+                  "filter" "errors"
+                  "label" "Errors Only"
+                  "description" "Break only on errors"
+                  "default" t)))))
 
 (defun handle-dap-launch (seq arguments)
   "Handle DAP launch request — load and optionally run a file."
@@ -169,18 +169,21 @@
       (lsp-log "DAP launch: loading ~a" program)
       (bt:make-thread
        (lambda ()
-         (handler-case
-             (progn
-               (send-dap-output "console"
-                                (format nil "Loading ~a into Sextant image...~%" program))
-               (load program)
-               (send-dap-output "console"
-                                (format nil "Loaded ~a successfully.~%" program))
-               (unless stop-on-entry
-                 (send-dap-event "terminated")))
-           (error (e)
-             (send-dap-output "stderr" (format nil "Error loading ~a: ~a~%" program e))
-             (send-dap-event "terminated"))))
+         (register-debuggee-thread)
+         (unwind-protect
+              (handler-case
+                  (progn
+                    (send-dap-output "console"
+                                     (format nil "Loading ~a into Sextant image...~%" program))
+                    (load program)
+                    (send-dap-output "console"
+                                     (format nil "Loaded ~a successfully.~%" program))
+                    (unless stop-on-entry
+                      (send-dap-event "terminated")))
+                (error (e)
+                  (send-dap-output "stderr" (format nil "Error loading ~a: ~a~%" program e))
+                  (send-dap-event "terminated")))
+           (unregister-debuggee-thread)))
        :name "dap-launch-thread"))
     (make-dap-response seq "launch")))
 
@@ -206,6 +209,15 @@
   (dap-signal-continue)
   (make-dap-response seq "disconnect"))
 
+(defun handle-dap-terminate (seq arguments)
+  "Handle DAP terminate request — end the debug session like disconnect."
+  (declare (ignore arguments))
+  (uninstall-dap-debugger-hook)
+  (setf *dap-initialized* nil)
+  (dap-signal-continue)
+  (send-dap-event "terminated")
+  (make-dap-response seq "terminate"))
+
 (defun handle-dap-configuration-done (seq)
   "Handle DAP configurationDone request."
   (setf *dap-initialized* t)
@@ -215,7 +227,8 @@
 ;;; --- Breakpoint Handlers ---
 
 (defun handle-dap-set-breakpoints (seq arguments)
-  "Handle DAP setBreakpoints request."
+  "Handle DAP setBreakpoints request.
+A line breakpoint stops on entry to the function enclosing the line."
   (let* ((source (json-get arguments "source"))
          (path (json-get source "path"))
          (breakpoints (json-get arguments "breakpoints"))
@@ -236,10 +249,10 @@
         (sync-line-breakpoints path lines))
       ;; Always store the requested breakpoints so they can be
       ;; installed when the debugger activates
-      (setf (gethash path *dap-breakpoints*) lines)))
-  (make-dap-response seq "setBreakpoints"
-    :body (make-json-object
-           "breakpoints" (nreverse result-bps))))
+      (setf (gethash path *dap-breakpoints*) lines))
+    (make-dap-response seq "setBreakpoints"
+      :body (make-json-object
+             "breakpoints" (nreverse result-bps)))))
 
 (defun handle-dap-set-function-breakpoints (seq arguments)
   "Handle DAP setFunctionBreakpoints request."
@@ -259,10 +272,10 @@
     ;; Store for later activation
     (clrhash *dap-function-breakpoints*)
     (dolist (name names)
-      (setf (gethash name *dap-function-breakpoints*) t)))
-  (make-dap-response seq "setFunctionBreakpoints"
-    :body (make-json-object
-           "breakpoints" (nreverse result-bps))))
+      (setf (gethash name *dap-function-breakpoints*) t))
+    (make-dap-response seq "setFunctionBreakpoints"
+      :body (make-json-object
+             "breakpoints" (nreverse result-bps)))))
 
 (defun handle-dap-set-exception-breakpoints (seq arguments)
   "Handle DAP setExceptionBreakpoints request."
@@ -390,8 +403,7 @@ Respects startFrame and levels for pagination per the DAP spec."
     ;; Handle restart commands
     (cond
       ((and expression
-            (or (cl-ppcre:scan "^:r(?:estart)?\\s+(\\d+)" expression)
-                (cl-ppcre:scan "^:restart\\s+(\\d+)" expression)))
+            (cl-ppcre:scan "^:r(?:estart)?\\s+(\\d+)" expression))
        (multiple-value-bind (match groups)
            (cl-ppcre:scan-to-strings ":r(?:estart)?\\s+(\\d+)" expression)
          (declare (ignore match))
@@ -402,7 +414,9 @@ Respects startFrame and levels for pagination per the DAP spec."
              ;; Invoke restart in a separate thread to not block DAP
              (bt:make-thread
               (lambda ()
-                (invoke-restart-by-index index))
+                (register-debuggee-thread)
+                (unwind-protect (invoke-restart-by-index index)
+                  (unregister-debuggee-thread)))
               :name "dap-restart-invoker"))))
        (make-dap-response seq "evaluate"
          :body (make-json-object
@@ -426,19 +440,22 @@ Respects startFrame and levels for pagination per the DAP spec."
       ;; propagate to the debugger hook instead of being caught here
       (t
        (if (string= context "repl")
-           ;; REPL: eval in background thread, errors trigger debugger
+           ;; REPL: eval in a debuggee thread, errors trigger the debugger
            (progn
              (bt:make-thread
               (lambda ()
-                (handler-case
-                    (let* ((form (read-from-string expression))
-                           (result (format nil "~s" (eval form))))
-                      (send-dap-output "console"
-                                       (format nil "~a~%" result)))
-                  ;; Only catch read errors — eval errors go to debugger hook
-                  (reader-error (e)
-                    (send-dap-output "stderr"
-                                     (format nil "Read error: ~a~%" e)))))
+                (register-debuggee-thread)
+                (unwind-protect
+                     (handler-case
+                         (let* ((form (read-from-string expression))
+                                (result (format nil "~s" (eval form))))
+                           (send-dap-output "console"
+                                            (format nil "~a~%" result)))
+                       ;; Only catch read errors — eval errors go to debugger hook
+                       (reader-error (e)
+                         (send-dap-output "stderr"
+                                          (format nil "Read error: ~a~%" e))))
+                  (unregister-debuggee-thread)))
               :name "dap-repl-eval")
              (make-dap-response seq "evaluate"
                :body (make-json-object

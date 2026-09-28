@@ -38,6 +38,32 @@
 (defvar *dap-var-ref-map* (make-hash-table)
   "Map of variable reference ID -> (frame-index scope-type).")
 
+(defvar *dap-debuggee-threads* (make-hash-table :test 'eq)
+  "Threads currently running debuggee code. The debugger hook blocks only
+these threads on continue: without this scoping, an error in any other thread
+of the image (the LSP main loop, the diagnostics worker) would stall the whole
+server until a DAP client sends a continue.")
+
+(defun debuggee-thread-p (thread)
+  (bt:with-lock-held (*dap-continue-lock*)
+    (gethash thread *dap-debuggee-threads*)))
+
+(defun register-debuggee-thread (&optional (thread (bt:current-thread)))
+  (bt:with-lock-held (*dap-continue-lock*)
+    (setf (gethash thread *dap-debuggee-threads*) t)))
+
+(defun unregister-debuggee-thread (&optional (thread (bt:current-thread)))
+  (bt:with-lock-held (*dap-continue-lock*)
+    (remhash thread *dap-debuggee-threads*)))
+
+(defun clear-debuggee-threads ()
+  (bt:with-lock-held (*dap-continue-lock*)
+    (clrhash *dap-debuggee-threads*)))
+
+(defvar *dap-previous-debugger-hook* nil
+  "The *invoke-debugger-hook* value present before ours was installed, so it
+can be restored on disconnect instead of being clobbered.")
+
 (defvar *dap-stop-reason* nil
   "Why the debugger last stopped: :exception, :breakpoint, :step, :entry.")
 
@@ -54,6 +80,10 @@ encapsulation installed.")
   "Capture frames, notify the client, and block until told to continue.
 REASON is one of :exception, :breakpoint, :step, :entry.
 CONDITION is the condition object (for :exception) or NIL."
+  ;; Reset before stopping (under the lock the waiter uses) so a continue
+  ;; racing with the stop cannot be lost
+  (bt:with-lock-held (*dap-continue-lock*)
+    (setf *dap-should-continue* nil))
   (setf *dap-stop-reason* reason)
   (setf *dap-current-condition* condition)
   (setf *dap-current-frames* (capture-stack-frames))
@@ -67,21 +97,31 @@ CONDITION is the condition object (for :exception) or NIL."
   (dap-wait-for-continue))
 
 (defun install-dap-debugger-hook ()
-  "Install our custom debugger hook to intercept conditions."
+  "Install our custom debugger hook to intercept conditions in debuggee threads."
+  (unless *dap-previous-debugger-hook*
+    (setf *dap-previous-debugger-hook* sb-ext:*invoke-debugger-hook*))
   (setf sb-ext:*invoke-debugger-hook*
         (lambda (condition hook)
-          (declare (ignore hook))
-          (when (and *dap-debugger-active*
-                     *dap-stopped-callback*
-                     (or *dap-break-on-exceptions*
-                         (typep condition 'error)))
-            (dap-stop :exception condition))))
+          (if (and *dap-debugger-active*
+                   *dap-stopped-callback*
+                   (debuggee-thread-p (bt:current-thread))
+                   (or *dap-break-on-exceptions*
+                       (typep condition 'error)))
+              (dap-stop :exception condition)
+              ;; Not a debuggee stop: defer to whatever hook was installed
+              ;; before ours (or the default debugger)
+              (when *dap-previous-debugger-hook*
+                (funcall *dap-previous-debugger-hook* condition hook)))))
   (lsp-log "DAP debugger hook installed"))
 
 (defun uninstall-dap-debugger-hook ()
-  "Remove our custom debugger hook and all installed breakpoints."
-  (setf sb-ext:*invoke-debugger-hook* nil)
+  "Remove our custom debugger hook, restoring the previous one, and all
+installed breakpoints."
+  (when *dap-previous-debugger-hook*
+    (setf sb-ext:*invoke-debugger-hook* *dap-previous-debugger-hook*)
+    (setf *dap-previous-debugger-hook* nil))
   (setf *dap-debugger-active* nil)
+  (clear-debuggee-threads)
   (remove-all-breakpoints)
   (lsp-log "DAP debugger hook removed"))
 
@@ -90,8 +130,9 @@ CONDITION is the condition object (for :exception) or NIL."
 (defvar *dap-should-continue* nil)
 
 (defun dap-wait-for-continue ()
-  "Block the current thread until the DAP client sends a continue command."
-  (setf *dap-should-continue* nil)
+  "Block the current thread until the DAP client sends a continue command.
+*dap-should-continue* is reset by dap-stop when the stop happens,
+not here, so a continue arriving between the stop and the wait is not lost."
   (bt:with-lock-held (*dap-continue-lock*)
     (loop until *dap-should-continue*
           do (bt:condition-wait *dap-continue-cv* *dap-continue-lock*))))
@@ -112,16 +153,16 @@ LINE is 1-based (DAP convention). Returns a symbol or NIL."
       (let ((name (index-entry-name entry)))
         (find-symbol-in-packages name)))))
 
-(defun make-breakpoint-wrapper (fn-sym)
-  "Create a breakpoint wrapper function for FN-SYM.
-The wrapper signals a breakpoint stop when the debugger is active,
-then calls the original function."
-  (lambda (&rest args)
-    (if (and *dap-debugger-active* *dap-stopped-callback*)
-        (progn
-          (dap-stop :breakpoint nil)
-          (apply fn-sym args))
-        (apply fn-sym args))))
+(defun make-breakpoint-wrapper ()
+  "Create an encapsulation that stops a debuggee thread before calling the
+original function. SB-INT:ENCAPSULATE passes the original definition as the
+first argument; calling the symbol instead would re-enter the wrapper."
+  (lambda (original &rest args)
+    (when (and *dap-debugger-active*
+               *dap-stopped-callback*
+               (debuggee-thread-p (bt:current-thread)))
+      (dap-stop :breakpoint nil))
+    (apply original args)))
 
 (defun install-line-breakpoint (file-path line)
   "Install a breakpoint at FILE-PATH:LINE by encapsulating the
@@ -135,7 +176,7 @@ if no enclosing function was found."
           (handler-case
               (progn
                 (sb-int:encapsulate fn-sym 'sextant-dap-bp
-                  (make-breakpoint-wrapper fn-sym))
+                  (make-breakpoint-wrapper))
                 (setf (gethash key *dap-installed-bp-symbols*) fn-sym)
                 (lsp-log "Breakpoint installed: ~a:~d -> ~a" file-path line fn-sym)
                 t)
@@ -148,10 +189,13 @@ if no enclosing function was found."
   (let ((key (cons file-path line)))
     (let ((fn-sym (gethash key *dap-installed-bp-symbols*)))
       (when fn-sym
-        (handler-case
-            (sb-int:unencapsulate fn-sym 'sextant-dap-bp)
-          (error () nil))
         (remhash key *dap-installed-bp-symbols*)
+        ;; Line breakpoints in one function share a single encapsulation
+        (unless (loop for other being the hash-values of *dap-installed-bp-symbols*
+                      thereis (eq other fn-sym))
+          (handler-case
+              (sb-int:unencapsulate fn-sym 'sextant-dap-bp)
+            (error () nil)))
         (lsp-log "Breakpoint removed: ~a:~d" file-path line)))))
 
 (defun install-function-breakpoint (fn-name)
@@ -163,7 +207,7 @@ Returns T if installed, NIL if the function was not found."
         (handler-case
             (progn
               (sb-int:encapsulate sym 'sextant-dap-fn-bp
-                (make-breakpoint-wrapper sym))
+                (make-breakpoint-wrapper))
               (setf (gethash fn-name *dap-installed-fn-bps*) sym)
               (lsp-log "Function breakpoint installed: ~a" fn-name)
               t)
@@ -248,26 +292,24 @@ Uses the debug-source start-positions array to find the character
 offset of the enclosing toplevel form, then counts newlines in the
 source file to convert that to a line number.
 Returns 0 if the line cannot be determined."
-  (handler-case
-      (let* ((source (sb-di:code-location-debug-source location))
-             (namestring (sb-di:debug-source-namestring source))
-             (tlo (sb-di:code-location-toplevel-form-offset location))
-             (start-positions (sb-di:debug-source-start-positions source)))
-        (when (and namestring start-positions
-                   (integerp tlo)
-                   (< tlo (length start-positions)))
-          (let ((char-offset (aref start-positions tlo)))
-            (handler-case
-                (with-open-file (s namestring :direction :input
-                                        :if-does-not-exist nil)
-                  (if s
-                      (let ((content (make-string
-                                      (min char-offset (file-length s)))))
-                        (read-sequence content s)
-                        (1+ (count #\Newline content)))
-                      0))
-              (error () 0)))))
-    (error () 0)))
+  (or (handler-case
+          (let* ((source (sb-di:code-location-debug-source location))
+                 (namestring (sb-di:debug-source-namestring source))
+                 (tlo (sb-di:code-location-toplevel-form-offset location))
+                 (start-positions (sb-di:debug-source-start-positions source)))
+            (when (and namestring start-positions
+                       (integerp tlo)
+                       (< tlo (length start-positions)))
+              (with-open-file (s namestring :direction :input
+                                            :if-does-not-exist nil)
+                (when s
+                  (let ((content (make-string
+                                  (min (aref start-positions tlo)
+                                       (file-length s)))))
+                    (read-sequence content s)
+                    (1+ (count #\Newline content)))))))
+        (error () nil))
+      0))
 
 (defun capture-stack-frames ()
   "Capture the current backtrace as a list of frame info alists.
