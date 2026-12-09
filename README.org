@@ -25,14 +25,16 @@ LSP-capable editor.
 - *Document symbols* - Outline of all =def*= forms (=textDocument/documentSymbol=)
 - *Workspace symbols* - Search symbols across all packages (=workspace/symbol=)
 - *Call hierarchy* - Incoming calls via =sb-introspect:who-calls= (=callHierarchy/incomingCalls=)
+- *Type hierarchy* - CLOS class graphs: superclasses and subclasses via SB-MOP (=textDocument/prepareTypeHierarchy=)
 - *Folding ranges* - Fold top-level forms (=textDocument/foldingRange=)
 - *Selection range* - Expand/shrink selection by s-expression (=textDocument/selectionRange=)
 
 *** Editing
-- *Rename* - Rename symbol across current file (=textDocument/rename=)
+- *Rename* - Rename symbol across all open documents (=textDocument/rename=)
 - *Formatting* - S-expression-aware indentation (=textDocument/formatting=)
-- *Code actions* - Add package prefix, export symbol, insert defpackage (=textDocument/codeAction=)
+- *Code actions* - Add package prefix, export symbol, insert defpackage, implement method stubs (=textDocument/codeAction=)
 - *Linked editing range* - Edit all occurrences simultaneously (=textDocument/linkedEditingRange=)
+- *Snippet completions* - 22 Common Lisp templates: defun, defclass, defmethod, loop, fiveam tests and more (=textDocument/completion=)
 
 *** Display
 - *Document highlight* - Highlight all occurrences of symbol under cursor (=textDocument/documentHighlight=)
@@ -40,10 +42,17 @@ LSP-capable editor.
 - *Inlay hints* - Show parameter names at function call sites (=textDocument/inlayHint=)
 - *Code lens* - Reference counts above definitions (=textDocument/codeLens=)
 
+*** Live-Image Evaluation
+- *Evaluate defun at point* - Eval the enclosing form in the running image (=sextant/evalDefun=)
+- *Compile and load file* - Compile the current file and load it (=sextant/compileAndLoadFile=)
+- *Load ASDF system* - Load any ASDF system into the running image (=sextant/loadSystem=)
+- *System diagnostics* - Compile the whole system and return all warnings (=sextant/systemDiagnostics=)
+
 *** Other
 - *Incremental document sync* - Efficient partial updates (=change: 2=)
 - *Zero external deps at runtime* - Queries the live SBCL image directly
 - *No Swank/Slynk required* - Self-contained LSP server
+- *DAP debugger* - Breakpoints, stepping, stack inspection, variables, evaluate
 
 ** Requirements
 
@@ -236,6 +245,46 @@ and shows fringe markers.
   =M-x flymake-goto-prev-error= (=C-c ! p=) to navigate
 - Neovim: =]d= / =[d= to navigate, =Space e= to list
 - Helix: =]d= / =[d= to navigate
+
+** Live-Image Evaluation
+
+Sextant runs in the same SBCL image as your project, so it can evaluate code
+directly. These custom LSP methods bring the SLIME C-c C-c / C-c C-k workflow
+to any editor.
+
+*** Evaluate defun at point
+
+Send the enclosing top-level form to the running image for evaluation.
+In VS Code this is bound to =ctrl+c ctrl+c=.
+
+*** Compile and load file
+
+Compile the current file with =compile-file= and load the result.
+In VS Code this is bound to =ctrl+c ctrl+k=.
+
+*** Load ASDF system
+
+Load any ASDF system into the running image.
+In VS Code: =Ctrl+Shift+P= then "Sextant: Load ASDF System".
+
+*** System diagnostics
+
+Compile the entire system from source and report all warnings.
+In VS Code: =Ctrl+Shift+P= then "Sextant: Run System Diagnostics".
+
+** Type Hierarchy
+
+Place your cursor on a class name and invoke your editor's type hierarchy
+command to see the CLOS class graph: direct superclasses above, direct
+subclasses below. Uses =sb-mop:class-direct-superclasses= and
+=sb-mop:class-direct-subclasses=.
+
+** Code Actions: Method Stubs
+
+Place your cursor on a =defgeneric= form and invoke code actions
+(=ctrl+.= in VS Code, =M-x eglot-code-actions= in Emacs). Sextant offers
+to generate =defmethod= stubs for every applicable specializer of the
+generic function, with =(error "Implement me")= bodies ready to fill in.
 
 ** Debug Logging
 

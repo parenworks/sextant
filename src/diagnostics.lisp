@@ -82,7 +82,7 @@ Returns (line . col) or NIL."
          (when (and sp (listp sp))
            (extract-position-from-source-path sp text)))
        ;; File-position: position after reading the enclosing top-level form.
-       ;; Rough — points to the form boundary, not the exact error site.
+       ;; Rough - points to the form boundary, not the exact error site.
        (let ((fpos (ignore-errors
                      (slot-value ctx 'sb-c::file-position))))
          (when (and fpos (integerp fpos) (> fpos 0))
@@ -320,7 +320,7 @@ Note: #; (read-time suppress) is not handled and is a known limitation."
                        (incf i 2)) ; consume #\ and the literal char; outer incf passes it
                       ;; Other # forms: let the outer loop advance normally
                       (t nil))))
-                 ;; Pipe-escaped symbol: |...| — treat interior as non-code
+                 ;; Pipe-escaped symbol: |...| - treat interior as non-code
                  ((char= c #\|)
                   (incf i) ; consume opening |
                   (loop
@@ -363,7 +363,7 @@ Returns (line . col) or NIL."
           ;; Word-boundary check: chars immediately outside the match must not
           ;; be symbol constituents, except that ':' and '#' are valid left
           ;; boundaries because they are package/uninterned prefixes (pkg::foo,
-          ;; pkg:foo, #:foo) — not continuations of a different symbol name.
+          ;; pkg:foo, #:foo) - not continuations of a different symbol name.
           (let ((left-ok  (or (zerop found)
                               (let ((lc (char text (1- found))))
                                 (or (not (symbol-char-p lc))
