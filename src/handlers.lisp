@@ -50,6 +50,10 @@
    "codeLensProvider" (make-json-object
                         "resolveProvider" :false)
    "linkedEditingRangeProvider" t
+   "typeHierarchyProvider" t
+   "executeCommandProvider" (make-json-object
+                              "commands" (list "sextant.evalDefun"
+                                               "sextant.compileAndLoadFile"))
    )
   "LSP server capabilities we advertise.")
 
@@ -107,6 +111,20 @@
                  (handle-code-lens params))
                 ((string= method "textDocument/linkedEditingRange")
                  (handle-linked-editing-range params))
+                ((string= method "textDocument/prepareTypeHierarchy")
+                 (handle-type-hierarchy-prepare params))
+                ((string= method "textDocument/supertypes")
+                 (handle-type-hierarchy-supertypes params))
+                ((string= method "textDocument/subtypes")
+                 (handle-type-hierarchy-subtypes params))
+                ((string= method "sextant/evalDefun")
+                 (handle-eval-defun params))
+                ((string= method "sextant/compileAndLoadFile")
+                 (handle-compile-and-load-file params))
+                ((string= method "sextant/loadSystem")
+                 (handle-load-system params))
+                ((string= method "sextant/systemDiagnostics")
+                 (handle-system-diagnostics params))
                 (t
                  (lsp-log "Unhandled request: ~a" method)
                  nil))))
@@ -191,17 +209,20 @@
               empty
               (progn
                 (lsp-log "Complete: ~a" prefix)
-                (let ((completions (symbol-completions prefix)))
+                (let ((completions (symbol-completions prefix))
+                      (snippets (snippet-completions prefix)))
                   (make-json-object
                    "isIncomplete" :false
-                   "items" (mapcar
-                            (lambda (c)
-                              (destructuring-bind (name kind pkg) c
-                                (make-json-object
-                                 "label" name
-                                 "kind" kind
-                                 "detail" (format nil "~(~a~)" pkg))))
-                            completions)))))))))
+                   "items" (append
+                            (mapcar
+                             (lambda (c)
+                               (destructuring-bind (name kind pkg) c
+                                 (make-json-object
+                                  "label" name
+                                  "kind" kind
+                                  "detail" (format nil "~(~a~)" pkg))))
+                             completions)
+                            snippets)))))))))
 
 ;;; --- Go to Definition ---
 
@@ -451,7 +472,9 @@ Returns (values match-start match-end name symbol-kind line) or NIL."
 ;;; --- Completion Resolve ---
 
 (defun handle-completion-resolve (params)
-  "Handle completionItem/resolve - add documentation to a completion item."
+  "Handle completionItem/resolve - add documentation to a completion item.
+Docstrings are truncated to keep the completion preview compact; full
+documentation is available via hover."
   (let* ((label (json-get params "label"))
          (info (when label (symbol-hover-info label))))
     ;; Return the item with documentation added
@@ -459,8 +482,15 @@ Returns (values match-start match-end name symbol-kind line) or NIL."
         (append params (list (cons "documentation"
                                    (make-json-object
                                     "kind" "markdown"
-                                    "value" info))))
+                                    "value" (truncate-docstring info)))))
         params)))
+
+(defun truncate-docstring (text &optional (max-chars 400))
+  "Truncate TEXT to MAX-CHARS, adding a hover hint if truncated."
+  (if (<= (length text) max-chars)
+      text
+      (format nil "~A... *(hover for full documentation)*"
+              (subseq text 0 max-chars))))
 
 ;;; --- Document Highlight ---
 
@@ -585,7 +615,7 @@ Returns (values match-start match-end name symbol-kind line) or NIL."
              "placeholder" (symbol-at-position text line col))))))))
 
 (defun handle-rename (params)
-  "Handle textDocument/rename - rename symbol in document."
+  "Handle textDocument/rename - rename symbol across all open documents."
   (let* ((td (json-get params "textDocument"))
          (uri (json-get td "uri"))
          (pos (json-get params "position"))
@@ -597,24 +627,31 @@ Returns (values match-start match-end name symbol-kind line) or NIL."
       (let ((old-name (symbol-at-position text line col)))
         (when old-name
           (lsp-log "Rename: ~a -> ~a" old-name new-name)
-          (let ((occurrences (find-all-symbol-occurrences text old-name)))
-            (when occurrences
-              (make-json-object
-               "changes" (list
-                          (cons uri
-                                (mapcar (lambda (occ)
-                                          (let ((start-lc (offset-to-line-col text (car occ)))
-                                                (end-lc (offset-to-line-col text (cdr occ))))
-                                            (make-json-object
-                                             "range" (make-json-object
-                                                      "start" (make-json-object
-                                                               "line" (car start-lc)
-                                                               "character" (cdr start-lc))
-                                                      "end" (make-json-object
-                                                             "line" (car end-lc)
-                                                             "character" (cdr end-lc)))
-                                             "newText" new-name)))
-                                        occurrences)))))))))))
+          (let ((changes nil))
+            (maphash (lambda (doc-uri doc)
+                       (declare (ignorable doc))
+                       (let ((doc-text (document-text doc-uri)))
+                         (when doc-text
+                           (let ((occurrences (find-all-symbol-occurrences doc-text old-name)))
+                             (when occurrences
+                               (push (cons doc-uri
+                                           (mapcar (lambda (occ)
+                                                     (let ((start-lc (offset-to-line-col doc-text (car occ)))
+                                                           (end-lc (offset-to-line-col doc-text (cdr occ))))
+                                                       (make-json-object
+                                                        "range" (make-json-object
+                                                                 "start" (make-json-object
+                                                                          "line" (car start-lc)
+                                                                          "character" (cdr start-lc))
+                                                                 "end" (make-json-object
+                                                                        "line" (car end-lc)
+                                                                        "character" (cdr end-lc)))
+                                                        "newText" new-name)))
+                                                   occurrences))
+                                     changes))))))
+                     *documents*)
+            (when changes
+              (make-json-object "changes" changes))))))))
 
 ;;; --- Code Actions ---
 
@@ -658,6 +695,10 @@ Returns (values match-start match-end name symbol-kind line) or NIL."
                  "title" (format nil "Export symbol: ~a" sym-name)
                  "kind" "refactor")
                 actions))
+        ;; Action: Implement method stubs for generic function
+        (let ((stub-action (method-stub-code-action uri text line col)))
+          (when stub-action
+            (push stub-action actions)))
         ;; Action: Insert defpackage template
         (when (and (zerop line) (zerop col)
                    (not (search "(defpackage" text :test #'char-equal))
@@ -1040,6 +1081,186 @@ deltaLine, deltaStartChar, length, tokenType, tokenModifiers."
 
 ;;; --- Document Sync ---
 
+
+;;; ============================================================
+;;; CLOS Type Hierarchy
+;;; ============================================================
+
+(defun find-class-at-position (text line col)
+  "Find the class name symbol at LINE, COL in TEXT."
+  (symbol-at-position text line col))
+
+(defun class-to-hierarchy-item (class-name text)
+  "Convert a class name to a TypeHierarchyItem JSON object."
+  (declare (ignore text))
+  (let* ((actual-sym (or (find-symbol (string-upcase class-name) :sextant)
+                          (find-symbol (string-upcase class-name) :cl-user)
+                          (find-symbol (string-upcase class-name) :cl)))
+         (class (when actual-sym (find-class actual-sym nil)))
+         (doc (when class (documentation class t))))
+    (make-json-object
+     "name" class-name
+     "kind" 7
+     "detail" (if class "class" "")
+     "documentation" (or doc ""))))
+
+(defun handle-type-hierarchy-prepare (params)
+  "Handle textDocument/prepareTypeHierarchy."
+  (let* ((td (json-get params "textDocument"))
+         (uri (json-get td "uri"))
+         (pos (json-get params "position"))
+         (line (json-get pos "line"))
+         (col (json-get pos "character"))
+         (text (document-text uri)))
+    (when text
+      (let ((class-name (find-class-at-position text line col)))
+        (when class-name
+          (list (class-to-hierarchy-item class-name text)))))))
+
+(defun get-class-direct-super-names (class-name)
+  (let* ((sym (or (find-symbol (string-upcase class-name) :sextant)
+                   (find-symbol (string-upcase class-name) :cl-user)
+                   (find-symbol (string-upcase class-name) :cl)))
+         (class (when sym (find-class sym nil))))
+    (when class
+      (mapcar (lambda (c) (symbol-name (class-name c)))
+              (sb-mop:class-direct-superclasses class)))))
+
+(defun get-class-direct-sub-names (class-name)
+  (let* ((sym (or (find-symbol (string-upcase class-name) :sextant)
+                   (find-symbol (string-upcase class-name) :cl-user)
+                   (find-symbol (string-upcase class-name) :cl)))
+         (class (when sym (find-class sym nil))))
+    (when class
+      (mapcar (lambda (c) (symbol-name (class-name c)))
+              (sb-mop:class-direct-subclasses class)))))
+
+(defun handle-type-hierarchy-supertypes (params)
+  "Handle textDocument/supertypes."
+  (let* ((item (json-get params "item"))
+         (class-name (json-get item "name"))
+         (supers (get-class-direct-super-names class-name)))
+    (when supers
+      (mapcar (lambda (name) (class-to-hierarchy-item name nil)) supers))))
+
+(defun handle-type-hierarchy-subtypes (params)
+  "Handle textDocument/subtypes."
+  (let* ((item (json-get params "item"))
+         (class-name (json-get item "name"))
+         (subs (get-class-direct-sub-names class-name)))
+    (when subs
+      (mapcar (lambda (name) (class-to-hierarchy-item name nil)) subs))))
+
+;;; ============================================================
+;;; Live-Image Evaluation (eval-at-point)
+;;; ============================================================
+
+(defun find-enclosing-toplevel-form (text line col)
+  "Find the character range of the enclosing top-level form containing LINE, COL.
+Returns (start . end) character offsets, or NIL."
+  (let ((offset (line-col-to-offset text line col)))
+    (when (and offset (< offset (length text)))
+      (let ((start (loop for i from offset downto 0
+                         when (and (char= (char text i) #\()
+                                  (or (= i 0)
+                                      (char= (char text (1- i)) #\Newline)
+                                      (char= (char text (1- i)) #\;)))
+                         do (return i))))
+        (when start
+          (let ((depth 0)
+                (end nil))
+            (loop for i from start below (length text)
+                  do (cond ((char= (char text i) #\() (incf depth))
+                            ((char= (char text i) #\))
+                             (decf depth)
+                             (when (zerop depth)
+                               (setf end (1+ i))
+                               (return)))))
+            (when end (cons start end))))))))
+
+(defun handle-eval-defun (params)
+  "Handle sextant/evalDefun - evaluate the enclosing defun in the live image."
+  (let* ((td (json-get params "textDocument"))
+         (uri (json-get td "uri"))
+         (pos (json-get params "position"))
+         (line (json-get pos "line"))
+         (col (json-get pos "character"))
+         (text (document-text uri)))
+    (when text
+      (let ((form-range (find-enclosing-toplevel-form text line col)))
+        (when form-range
+          (let ((form-string (subseq text (car form-range) (cdr form-range))))
+            (handler-case
+                (let ((result (eval (read-from-string form-string))))
+                  (make-json-object
+                   "result" (format nil "~S" result)
+                   "success" t))
+              (error (e)
+                (make-json-object
+                 "result" (format nil "Error: ~A" e)
+                 "success" nil)))))))))
+
+(defun uri-to-pathname (uri)
+  "Convert a file:// URI to a pathname."
+  (when (and uri (>= (length uri) 7) (string= (subseq uri 0 7) "file://"))
+    (pathname (subseq uri 7))))
+
+(defun handle-compile-and-load-file (params)
+  "Handle sextant/compileAndLoadFile - compile and load the file in the live image."
+  (let* ((td (json-get params "textDocument"))
+         (uri (json-get td "uri"))
+         (text (document-text uri)))
+    (declare (ignore text))
+    (when uri
+      (let ((path (uri-to-pathname uri)))
+        (when path
+          (handler-case
+              (let ((fasl (compile-file path :print nil :verbose nil)))
+                (when fasl
+                  (load fasl)
+                  (ignore-errors (delete-file fasl)))
+                (make-json-object "result" "compiled and loaded" "success" t))
+            (error (e)
+              (make-json-object "result" (format nil "Error: ~A" e) "success" nil))))))))
+
+(defun handle-load-system (params)
+  "Handle sextant/loadSystem - asdf:load-system on the named system."
+  (let* ((system-name (json-get params "system")))
+    (when system-name
+      (handler-case
+          (progn
+            (asdf:load-system (intern (string-upcase system-name) :keyword))
+            (make-json-object "result" (format nil "System ~A loaded" system-name) "success" t))
+        (error (e)
+          (make-json-object "result" (format nil "Error: ~A" e) "success" nil))))))
+
+(defun handle-system-diagnostics (params)
+  "Handle sextant/systemDiagnostics - compile the system and return warnings."
+  (let* ((system-name (or (json-get params "system") "sextant"))
+         (conditions nil))
+    (handler-case
+        (progn
+          (handler-bind
+              ((warning (lambda (c)
+                          (push (format nil "~A" c) conditions)
+                          (muffle-warning c))))
+            (asdf:load-system (intern (string-upcase system-name) :keyword)
+                              :force t))
+          (make-json-object
+           "result" (format nil "~A warnings" (length conditions))
+           "diagnostics" (mapcar (lambda (msg)
+                                   (make-json-object
+                                    "range" (make-json-object
+                                             "start" (make-json-object "line" 0 "character" 0)
+                                             "end" (make-json-object "line" 0 "character" 1))
+                                    "severity" 2
+                                    "source" "sextant-system"
+                                    "message" msg))
+                                 conditions)
+           "success" t))
+      (error (e)
+        (make-json-object "result" (format nil "Error: ~A" e) "success" nil)))))
+
 (defun handle-did-open (params)
   (let* ((td (json-get params "textDocument"))
          (uri (json-get td "uri"))
@@ -1076,3 +1297,108 @@ deltaLine, deltaStartChar, length, tokenType, tokenModifiers."
     ;; Clear diagnostics for closed document
     (publish-diagnostics uri nil)
     (document-close uri)))
+
+;;; ============================================================
+;;; Snippet Completions for Common CL Macros
+;;; ============================================================
+
+(defvar *cl-snippets*
+  '(("defun" . "(defun ${1:name} (${2:args})\n  ${3:body})")
+    ("defclass" . "(defclass ${1:name} (${2:superclasses})\n  ((${3:slot-name}\n    :initarg :${4:initarg}\n    :accessor ${5:accessor})))")
+    ("defgeneric" . "(defgeneric ${1:name} (${2:args}))")
+    ("defmethod" . "(defmethod ${1:name} ((${2:arg} ${3:class}))\n  ${4:body})")
+    ("with-slots" . "(with-slots (${1:slots}) ${2:instance}\n  ${3:body})")
+    ("with-accessors" . "(with-accessors (${1:accessors}) ${2:instance}\n  ${3:body})")
+    ("loop" . "(loop ${1:keywords}\n     do ${2:body})")
+    ("dotimes" . "(dotimes (${1:i} ${2:n})\n  ${3:body})")
+    ("dolist" . "(dolist (${1:var} ${2:list})\n  ${3:body})")
+    ("cond" . "(cond\n  (${1:condition} ${2:body})\n  (t ${3:else}))")
+    ("case" . "(case ${1:expr}\n  (${2:match} ${3:body})\n  (otherwise ${4:else}))")
+    ("etypecase" . "(etypecase ${1:expr}\n  (${2:type} ${3:body}))")
+    ("handler-case" . "(handler-case\n  ${1:body}\n  (error (e) ${2:handler}))")
+    ("unwind-protect" . "(unwind-protect\n  ${1:protected}\n  ${2:cleanup}))")
+    ("destructuring-bind" . "(destructuring-bind (${1:pattern}) ${2:list}\n  ${3:body})")
+    ("multiple-value-bind" . "(multiple-value-bind (${1:vars}) ${2:form}\n  ${3:body})")
+    ("labels" . "(labels ((${1:name} (${2:args})\n           ${3:body}))\n  ${4:body})")
+    ("flet" . "(flet ((${1:name} (${2:args})\n         ${3:body}))\n  ${4:body})")
+    ("asdf:defsystem" . "(asdf:defsystem \"${1:name}\"\n  :depends-on (${2:deps})\n  :components ((:file \"${3:main}\")))")
+    ("fiveam:test" . "(fiveam:test ${1:name}\n  (fiveam:is ${2:assertion}))")
+    ("fiveam:is" . "(fiveam:is ${1:assertion})")
+    ("fiveam:signals" . "(fiveam:signals ${1:condition}\n  ${2:form})"))
+  "Common CL snippet templates for completion.")
+
+(defun snippet-completions (prefix)
+  "Return snippet completion items matching PREFIX."
+  (remove nil
+          (mapcar (lambda (snippet)
+                    (let ((name (car snippet))
+                          (template (cdr snippet)))
+                      (when (and prefix
+                                 (> (length prefix) 2)
+                                 (search (string-downcase prefix)
+                                         (string-downcase name)))
+                        (make-json-object
+                         "label" name
+                         "kind" 14  ; Snippet
+                         "insertText" template
+                         "insertTextFormat" 2  ; Snippet format
+                         "detail" "CL snippet"
+                         "sortText" (format nil "z~A" name)))))
+                  *cl-snippets*)))
+
+;;; ============================================================
+;;; Implement Method Stubs Code Action
+;;; ============================================================
+
+(defun generic-function-methods-skeleton (gf-name)
+  "Generate defmethod stubs for a generic function's applicable specializers.
+Returns a string of defmethod skeletons, or NIL."
+  (let* ((sym (or (find-symbol (string-upcase gf-name) :sextant)
+                  (find-symbol (string-upcase gf-name) :cl-user)
+                  (find-symbol (string-upcase gf-name) :cl)))
+         (gf (when (and sym (fboundp sym))
+               (let ((f (symbol-function sym)))
+                 (when (typep f 'standard-generic-function) f)))))
+    (when gf
+      (let ((methods (sb-mop:generic-function-methods gf)))
+        (when methods
+          (with-output-to-string (s)
+            (dolist (m methods)
+              (let* ((specializers (sb-mop:method-specializers m))
+                     (qualifiers (sb-mop:method-qualifiers m))
+                     (lambda-list (sb-mop:method-lambda-list m))
+                     ;; Build placeholder args from lambda list
+                     (args (mapcar (lambda (spec)
+                                     (if (eq spec (find-class 't))
+                                         '_
+                                         `(x ,(class-name spec))))
+                                   specializers)))
+                (format s "(defmethod ~A~{ ~A~} (~{~A~^ ~})~%  ~A)~%~%"
+                        gf-name
+                        qualifiers
+                        args
+                        "(error \"Implement me\")")))))))))
+
+(defun method-stub-code-action (uri text line col)
+  "Return an 'implement method stubs' code action if cursor is on a defgeneric."
+  (declare (ignore col))
+  (let ((line-text (if (> line 0)
+                        (let ((lines (uiop:split-string text :separator '(#\Newline))))
+                          (if (< line (length lines)) (nth line lines) ""))
+                        "")))
+    (when (and (search "defgeneric" line-text)
+               (search (symbol-at-position text line col) line-text))
+      (let* ((gf-name (symbol-at-position text line col))
+             (stub (when gf-name (generic-function-methods-skeleton gf-name))))
+        (when stub
+          (make-json-object
+           "title" (format nil "Implement method stubs for ~A" gf-name)
+           "kind" "refactor"
+           "edit" (make-json-object
+                   "changes" (list
+                              (cons uri
+                                    (list (make-json-object
+                                           "range" (make-json-object
+                                                    "start" (make-json-object "line" (1+ line) "character" 0)
+                                                    "end" (make-json-object "line" (1+ line) "character" 0))
+                                           "newText" (format nil "~A~%" stub))))))))))))

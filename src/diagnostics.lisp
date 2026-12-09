@@ -41,17 +41,32 @@
 ;;; --- Source location extraction from SBCL compiler internals ---
 
 #+sbcl
+(defun extract-source-path-from-context (ctx)
+  "Extract the source-path from SBCL's *compiler-error-context* value.
+Modern SBCL (2.5+) binds it to IR objects (node/bind/cast/annotation) which
+expose the path via NODE-SOURCE-PATH; older versions used a
+compiler-error-context structure with a SOURCE-PATH slot.
+Returns the source-path list or NIL."
+  (when ctx
+    (or
+     ;; Modern SBCL: IR nodes and binds carry node-source-path.
+     (let ((sp (ignore-errors (sb-c::node-source-path ctx))))
+       (when (and sp (listp sp) sp)
+         sp))
+     ;; Legacy structure form.
+     (ignore-errors (slot-value ctx 'sb-c::source-path)))))
+
+#+sbcl
 (defun extract-source-path-position (text)
   "Extract a precise source position from SBCL's source-path data when available.
 Source-paths are set on IR nodes and encode the exact form path.
 Returns (line . col) or NIL."
   (when (and (boundp 'sb-c::*compiler-error-context*)
              (symbol-value 'sb-c::*compiler-error-context*))
-    (let ((ctx (symbol-value 'sb-c::*compiler-error-context*)))
-      (when (ignore-errors (slot-boundp ctx 'sb-c::source-path))
-        (let ((sp (ignore-errors (slot-value ctx 'sb-c::source-path))))
-          (when (and sp (listp sp))
-            (extract-position-from-source-path sp text)))))))
+    (let ((sp (extract-source-path-from-context
+                (symbol-value 'sb-c::*compiler-error-context*))))
+      (when (and sp (listp sp))
+        (extract-position-from-source-path sp text)))))
 
 #+sbcl
 (defun extract-compiler-context-position (text)
@@ -63,17 +78,15 @@ Returns (line . col) or NIL."
     (let ((ctx (symbol-value 'sb-c::*compiler-error-context*)))
       (or
        ;; Source-path: precise sub-form position (IR nodes only)
-       (when (ignore-errors (slot-boundp ctx 'sb-c::source-path))
-         (let ((sp (ignore-errors (slot-value ctx 'sb-c::source-path))))
-           (when (and sp (listp sp))
-             (extract-position-from-source-path sp text))))
+       (let ((sp (extract-source-path-from-context ctx)))
+         (when (and sp (listp sp))
+           (extract-position-from-source-path sp text)))
        ;; File-position: position after reading the enclosing top-level form.
        ;; Rough — points to the form boundary, not the exact error site.
-       (when (typep ctx 'sb-c::compiler-error-context)
-         (let ((fpos (ignore-errors
-                       (slot-value ctx 'sb-c::file-position))))
-           (when (and fpos (integerp fpos) (> fpos 0))
-             (offset-to-line-col text (min fpos (length text))))))))))
+       (let ((fpos (ignore-errors
+                     (slot-value ctx 'sb-c::file-position))))
+         (when (and fpos (integerp fpos) (> fpos 0))
+           (offset-to-line-col text (min fpos (length text)))))))))
 
 
 #+sbcl
