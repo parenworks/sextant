@@ -12,7 +12,7 @@
 (in-package :sextant-test)
 
 ;;; ================================================================
-;;; TEST 1: Hover — press K with cursor on the symbol
+;;; TEST 1: Hover, press K with cursor on the symbol
 ;;; ================================================================
 
 (defvar *greeting* "Hello"            ; ← K on *greeting* to see docs
@@ -22,7 +22,7 @@
   "A mutable counter.")
 
 ;;; ================================================================
-;;; TEST 2: Go to Definition — press gd with cursor on the symbol
+;;; TEST 2: Go to Definition, press gd with cursor on the symbol
 ;;; ================================================================
 
 (defun greet (name)
@@ -42,7 +42,7 @@
           (format t "~a~%" msg)))))
 
 ;;; ================================================================
-;;; TEST 3: Find References — press gr with cursor on the symbol
+;;; TEST 3: Find References, press gr with cursor on the symbol
 ;;; ================================================================
 
 (defun test-references ()
@@ -51,16 +51,16 @@
   (add-numbers 1 2))                   ; ← gr on add-numbers
 
 ;;; ================================================================
-;;; TEST 4: Signature Help — type '(format ' in insert mode
+;;; TEST 4: Signature Help, type '(format ' in insert mode
 ;;; ================================================================
 ;;; Go to a blank line below, enter insert mode, type:  (format
-;;; then press space — you should see the arglist popup.
+;;; then press space and you should see the arglist popup.
 ;;;
 ;;; Try here:
 
 
 ;;; ================================================================
-;;; TEST 5: Completions — type a prefix in insert mode
+;;; TEST 5: Completions, type a prefix in insert mode
 ;;; ================================================================
 ;;; Go to a blank line below, enter insert mode, type:  (str
 ;;; Wait for the completion popup.
@@ -69,7 +69,7 @@
 
 
 ;;; ================================================================
-;;; TEST 6: Document Symbols — press <leader>ss
+;;; TEST 6: Document Symbols, press <leader>ss
 ;;; ================================================================
 ;;; You should see an outline listing all def* forms in this file.
 
@@ -83,12 +83,12 @@
           (my-name obj) (my-value obj)))
 
 ;;; ================================================================
-;;; TEST 7: Workspace Symbols — press <leader>sS, type "format"
+;;; TEST 7: Workspace Symbols, press <leader>sS, type "format"
 ;;; ================================================================
 ;;; Should show format, formatter, etc. from all packages.
 
 ;;; ================================================================
-;;; TEST 8: Document Highlight — move cursor onto a symbol
+;;; TEST 8: Document Highlight, move cursor onto a symbol
 ;;; ================================================================
 
 (defun helper (x) (* x x))
@@ -96,7 +96,7 @@
   (+ (helper a) (helper b)))           ; ← cursor on helper → all 3 highlighted
 
 ;;; ================================================================
-;;; TEST 9: Folding — zM to fold all, zR to unfold, zc/zo per form
+;;; TEST 9: Folding, zM to fold all, zR to unfold, zc/zo per form
 ;;; ================================================================
 
 (defun long-function ()
@@ -111,7 +111,7 @@
     (format nil "done")))              ; ← zc on line 105 to fold this defun
 
 ;;; ================================================================
-;;; TEST 10: Formatting — press <leader>cf
+;;; TEST 10: Formatting, press <leader>cf
 ;;; ================================================================
 ;;; The function below is intentionally mis-indented. Format to fix.
 
@@ -122,7 +122,7 @@
 (format t "small: ~a~%" y))))
 
 ;;; ================================================================
-;;; TEST 11: Rename — press <leader>cr with cursor on helper
+;;; TEST 11: Rename, press <leader>cr with cursor on helper
 ;;; ================================================================
 ;;; Cursor on helper below, rename to "square":
 
@@ -131,7 +131,7 @@
   (helper 10))
 
 ;;; ================================================================
-;;; TEST 12: Code Actions — press <leader>ca with cursor on symbol
+;;; TEST 12: Code Actions, press <leader>ca with cursor on symbol
 ;;; ================================================================
 
 (defun code-action-test ()
@@ -139,13 +139,13 @@
   (+ 1 2))
 
 ;;; ================================================================
-;;; TEST 13: Diagnostics — uncomment the broken line, then save
+;;; TEST 13: Diagnostics, uncomment the broken line, then save
 ;;; ================================================================
 ;;; Uncomment the line below and save (:w) to see an error diagnostic:
 ;; (defun broken-function (x) (+ x y))
 
 ;;; ================================================================
-;;; TEST 14: Inlay Hints — :lua vim.lsp.inlay_hint.enable(true)
+;;; TEST 14: Inlay Hints, :lua vim.lsp.inlay_hint.enable(true)
 ;;; ================================================================
 ;;; After enabling, you should see parameter names at call sites:
 
@@ -154,7 +154,7 @@
   (format t "~a~%" (greet "World")))   ; ← should show name: before "World"
 
 ;;; ================================================================
-;;; TEST 15: Call Hierarchy — :lua vim.lsp.buf.incoming_calls()
+;;; TEST 15: Call Hierarchy, :lua vim.lsp.buf.incoming_calls()
 ;;; ================================================================
 ;;; Put cursor on greet below, then run the command:
 
@@ -162,12 +162,12 @@
   (greet "test"))                      ; ← cursor on greet, then run command
 
 ;;; ================================================================
-;;; TEST 16: Code Lens — should appear automatically
+;;; TEST 16: Code Lens, should appear automatically
 ;;; ================================================================
 ;;; Look above each defun for "N references" annotations.
 
 ;;; ================================================================
-;;; TEST 17: Selection Range — needs custom keymap
+;;; TEST 17: Selection Range, needs custom keymap
 ;;; ================================================================
 ;;; Not bound by default in LazyVim. If you bind it, cursor inside
 ;;; a nested sexp and expand outward by s-expression.

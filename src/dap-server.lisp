@@ -31,7 +31,7 @@ Called from the LSP server's start-server function."
                  (sb-bsd-sockets:socket-listen server 1)
                  (setf *dap-server-socket* server)
                  (lsp-log "DAP server listening on localhost:~d" port)
-                 ;; Accept loop — handle one client at a time
+                 ;; Accept loop: handle one client at a time
                  (loop
                    (handler-case
                        (let ((client (sb-bsd-sockets:socket-accept server)))
@@ -96,7 +96,7 @@ Called from the LSP server's start-server function."
                                 "threadId" 1
                                 "allThreadsStopped" t)))
               (t
-               ;; :exception — condition is in *dap-current-condition*
+               ;; :exception: condition is in *dap-current-condition*
                (let ((condition *dap-current-condition*))
                  (send-dap-event "stopped"
                                  (make-json-object

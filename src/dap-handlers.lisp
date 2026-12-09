@@ -126,7 +126,7 @@
 ;;; --- Lifecycle Handlers ---
 
 (defun handle-dap-initialize (seq arguments)
-  "Handle DAP initialize request — negotiate capabilities."
+  "Handle DAP initialize request: negotiate capabilities."
   (setf *dap-client-id* (json-get arguments "clientID"))
   (lsp-log "DAP initialize from client: ~a" *dap-client-id*)
   (let ((response (make-dap-response seq "initialize"
@@ -159,7 +159,7 @@
     response))
 
 (defun handle-dap-launch (seq arguments)
-  "Handle DAP launch request — load and optionally run a file."
+  "Handle DAP launch request: load and optionally run a file."
   (let ((program (json-get arguments "program"))
         (stop-on-entry (json-get arguments "stopOnEntry")))
     (install-dap-debugger-hook)
@@ -185,7 +185,7 @@
     (make-dap-response seq "launch")))
 
 (defun handle-dap-attach (seq arguments)
-  "Handle DAP attach request — hook into the running SBCL image."
+  "Handle DAP attach request: hook into the running SBCL image."
   (declare (ignore arguments))
   (install-dap-debugger-hook)
   (setf *dap-debugger-active* t)
@@ -198,7 +198,7 @@
   (make-dap-response seq "attach"))
 
 (defun handle-dap-disconnect (seq arguments)
-  "Handle DAP disconnect request — detach debugger."
+  "Handle DAP disconnect request: detach debugger."
   (declare (ignore arguments))
   (uninstall-dap-debugger-hook)
   (setf *dap-initialized* nil)
@@ -319,7 +319,7 @@ Respects startFrame and levels for pagination per the DAP spec."
              "totalFrames" total))))
 
 (defun handle-dap-scopes (seq arguments)
-  "Handle DAP scopes request — return scope info for a frame."
+  "Handle DAP scopes request: return scope info for a frame."
   (let* ((frame-id (json-get arguments "frameId"))
          (locals-ref (allocate-var-ref frame-id :locals)))
     (make-dap-response seq "scopes"
@@ -330,7 +330,7 @@ Respects startFrame and levels for pagination per the DAP spec."
                              "expensive" :false))))))
 
 (defun handle-dap-variables (seq arguments)
-  "Handle DAP variables request — return variables for a scope."
+  "Handle DAP variables request: return variables for a scope."
   (let* ((var-ref (json-get arguments "variablesReference"))
          (ref-info (gethash var-ref *dap-var-ref-map*))
          (variables nil))
@@ -351,7 +351,7 @@ Respects startFrame and levels for pagination per the DAP spec."
 ;;; --- Execution Control ---
 
 (defun handle-dap-continue (seq arguments)
-  "Handle DAP continue request — resume execution."
+  "Handle DAP continue request: resume execution."
   (declare (ignore arguments))
   (setf *dap-stepping-mode* nil)
   (dap-signal-continue)
@@ -383,7 +383,7 @@ Respects startFrame and levels for pagination per the DAP spec."
 ;;; --- Evaluate ---
 
 (defun handle-dap-evaluate (seq arguments)
-  "Handle DAP evaluate request — eval expression in debug context."
+  "Handle DAP evaluate request: eval expression in debug context."
   (let* ((expression (json-get arguments "expression"))
          (context (json-get arguments "context")))
     (lsp-log "DAP evaluate: ~a (context: ~a)" expression context)
@@ -408,7 +408,7 @@ Respects startFrame and levels for pagination per the DAP spec."
          :body (make-json-object
                 "result" (format nil "Invoking restart...")
                 "variablesReference" 0)))
-      ;; Handle :restarts command — show available restarts
+      ;; Handle :restarts command: show available restarts
       ((and expression (string= (string-trim " " expression) ":restarts"))
        (let ((restarts (get-condition-restarts)))
          (let ((text (with-output-to-string (s)
@@ -422,7 +422,7 @@ Respects startFrame and levels for pagination per the DAP spec."
              :body (make-json-object
                     "result" text
                     "variablesReference" 0)))))
-      ;; Regular evaluation — run in a separate thread so errors
+      ;; Regular evaluation: run in a separate thread so errors
       ;; propagate to the debugger hook instead of being caught here
       (t
        (if (string= context "repl")
@@ -435,7 +435,7 @@ Respects startFrame and levels for pagination per the DAP spec."
                            (result (format nil "~s" (eval form))))
                       (send-dap-output "console"
                                        (format nil "~a~%" result)))
-                  ;; Only catch read errors — eval errors go to debugger hook
+                  ;; Only catch read errors; eval errors go to debugger hook
                   (reader-error (e)
                     (send-dap-output "stderr"
                                      (format nil "Read error: ~a~%" e)))))

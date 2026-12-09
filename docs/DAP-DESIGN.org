@@ -1,4 +1,4 @@
-#+TITLE: Sextant DAP — Debug Adapter Protocol for Common Lisp
+#+TITLE: Sextant DAP: Debug Adapter Protocol for Common Lisp
 #+AUTHOR: Glenn Thompson
 #+DATE: 2025-02-19
 
@@ -27,9 +27,9 @@ Both modes share:
 - Lisp introspection (=lisp-introspection.lisp=)
 
 DAP-specific modules:
-- =dap-server.lisp=     — DAP message loop and lifecycle
-- =dap-handlers.lisp=   — DAP request/event handlers
-- =debugger.lisp=       — SBCL debugger integration
+- =dap-server.lisp=: DAP message loop and lifecycle
+- =dap-handlers.lisp=: DAP request/event handlers
+- =debugger.lisp=: SBCL debugger integration
 
 ** How It Works
 
@@ -46,14 +46,14 @@ The DAP server installs a custom =*debugger-hook*= that intercepts
 conditions and translates them into DAP =stopped= events. The editor
 then queries stack frames, variables, and available restarts.
 
-* DAP Protocol — Required Messages
+* DAP Protocol: Required Messages
 
 ** Lifecycle
 | Request        | Description                          | SBCL Mapping                    |
 |----------------+--------------------------------------+---------------------------------|
 | =initialize=   | Negotiate capabilities               | Return supported features       |
 | =launch=       | Load and run a .lisp file            | =(load file)= then =(funcall)= |
-| =attach=       | Attach to the running SBCL image     | Already running — just hook in  |
+| =attach=       | Attach to the running SBCL image     | Already running, just hook in  |
 | =disconnect=   | Detach debugger                      | Remove debugger hook            |
 | =terminate=    | Stop the debuggee                    | =(sb-ext:exit)= or unhook      |
 
@@ -98,7 +98,7 @@ This is the killer feature. CL's condition/restart system maps naturally:
 | CL Concept      | DAP Concept                              |
 |------------------+------------------------------------------|
 | Condition        | Exception / stopped event                |
-| Restart          | DAP doesn't have this — expose via       |
+| Restart          | DAP doesn't have this; expose via       |
 |                  | custom =evaluate= or =completions=       |
 | =*debugger-hook*= | Entry point for all DAP stopped events |
 | Backtrace        | =stackTrace= response                   |
@@ -115,26 +115,26 @@ DAP has no native "restart" concept. Options:
 
 ** Phase 1: Skeleton
 - [ ] Add =--dap= flag to =main.lisp=
-- [ ] Create =dap-server.lisp= — message loop (reuse transport)
-- [ ] Create =dap-handlers.lisp= — initialize/launch/attach/disconnect
+- [ ] Create =dap-server.lisp=: message loop (reuse transport)
+- [ ] Create =dap-handlers.lisp=: initialize/launch/attach/disconnect
 - [ ] DAP capabilities response
 
 ** Phase 2: Debugger Core
 - [ ] Install =*debugger-hook*= to intercept conditions
 - [ ] =stopped= event on condition
-- [ ] =stackTrace= — walk SBCL backtrace
-- [ ] =scopes= and =variables= — frame locals via =sb-di=
-- [ ] =evaluate= — eval in frame context
-- [ ] =threads= — list SBCL threads
+- [ ] =stackTrace=: walk SBCL backtrace
+- [ ] =scopes= and =variables=: frame locals via =sb-di=
+- [ ] =evaluate=: eval in frame context
+- [ ] =threads=: list SBCL threads
 
 ** Phase 3: Breakpoints
-- [ ] =setExceptionBreakpoints= — break on all/specific condition types
-- [ ] =setFunctionBreakpoints= — instrument named functions
-- [ ] =setBreakpoints= — line-level (harder, may need source mapping)
+- [ ] =setExceptionBreakpoints=: break on all/specific condition types
+- [ ] =setFunctionBreakpoints=: instrument named functions
+- [ ] =setBreakpoints=: line-level (harder, may need source mapping)
 
 ** Phase 4: Execution Control
-- [ ] =continue= — invoke restart
-- [ ] =stepIn= / =stepOut= / =next= — SBCL stepping support
+- [ ] =continue=: invoke restart
+- [ ] =stepIn= / =stepOut= / =next=: SBCL stepping support
 - [ ] Restart selection UI via debug console
 
 ** Phase 5: Polish
@@ -187,13 +187,13 @@ dap.configurations.lisp = {
 * Design Decisions
 
 1. *LSP and DAP run simultaneously in the same process.*
-   - LSP on stdio (stdin/stdout) — unchanged from current behavior
+   - LSP on stdio (stdin/stdout), unchanged from current behavior
    - DAP on a TCP socket (e.g., =localhost:6009=)
-   - Same SBCL image — full introspection shared between both
+   - Same SBCL image: full introspection shared between both
    - Sextant starts the DAP listener thread alongside the LSP loop
 
 2. *=launch= loads the file into the existing image.*
-   - More CL-idiomatic — the whole point is a live image
+   - More CL-idiomatic: the whole point is a live image
    - Keeps introspection benefits (who-calls, completions, etc.)
    - No child process complexity
 

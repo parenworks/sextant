@@ -3,7 +3,7 @@
 ;;; ============================================================
 ;;; Source File Indexer
 ;;; Provides ANSI-portable definitions and references by reading
-;;; source files with CL:READ — no sb-introspect needed.
+;;; source files with CL:READ, no sb-introspect needed.
 ;;; ============================================================
 
 ;;; --- Index data structures ---

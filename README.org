@@ -139,6 +139,30 @@ language-servers = ["sextant"]
 command = "/path/to/sextant"
 #+end_src
 
+** VS Code Setup
+
+Install the Sextant extension from the
+[[https://github.com/parenworks/sextant-vscode][sextant-vscode]] repository. Either download the latest
+=sextant-lsp-*.vsix= and install it via =Extensions: Install from
+VSIX=, or build from source:
+
+#+begin_src bash
+cd sextant-vscode
+npm install
+npx vsce package
+#+end_src
+
+The extension launches the =sextant= binary and offers these settings:
+
+- =sextant.serverPath= :: Path to the sextant executable
+- =sextant.serverArgs= :: Extra arguments passed to the executable
+- =sextant.logFile= :: Optional log file location (sets =SEXTANT_LOG=)
+- =sextant.trace.server= :: LSP trace level (=off=, =messages=, =verbose=)
+
+After rebuilding the sextant binary, use =Sextant: Restart Server=
+from the command palette to restart the language server without
+reloading the window.
+
 ** Architecture
 
 #+begin_src text
