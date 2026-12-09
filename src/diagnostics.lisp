@@ -33,7 +33,10 @@
 (defun condition-severity (condition)
   "Map a CL condition to an LSP diagnostic severity."
   (cond
-    ((typep condition 'style-warning)  +severity-hint+)
+    ;; SBCL style-warnings (unused variables, undefined functions) are
+    ;; promoted to Warning: editors like VS Code hide Hint-severity
+    ;; diagnostics from the Problems tab, making them invisible.
+    ((typep condition 'style-warning)  +severity-warning+)
     ((typep condition 'warning)        +severity-warning+)
     ((typep condition 'error)          +severity-error+)
     (t                                 +severity-information+)))
@@ -46,15 +49,25 @@
 Modern SBCL (2.5+) binds it to IR objects (node/bind/cast/annotation) which
 expose the path via NODE-SOURCE-PATH; older versions used a
 compiler-error-context structure with a SOURCE-PATH slot.
-Returns the source-path list or NIL."
+The raw node path contains macroexpansion forms and TRANSFORMED markers, so
+we normalize it with SB-C:SOURCE-PATH-ORIGINAL-SOURCE, which yields the
+indices innermost-first with the top-level form number last (e.g. (5 2) =
+element 5 of form 2). We reverse that to get (FORM-IDX . SUB-INDICES) in
+outer-to-inner descent order, ready for NAVIGATE-SOURCE-PATH.
+Returns NIL when no path is available."
   (when ctx
-    (or
-     ;; Modern SBCL: IR nodes and binds carry node-source-path.
-     (let ((sp (ignore-errors (sb-c::node-source-path ctx))))
-       (when (and sp (listp sp) sp)
-         sp))
-     ;; Legacy structure form.
-     (ignore-errors (slot-value ctx 'sb-c::source-path)))))
+    (flet ((normalize (path)
+             (let ((orig (ignore-errors
+                           (sb-c::source-path-original-source path))))
+               (when (and orig (listp orig) orig (every #'integerp orig))
+                 (reverse orig)))))
+      (or
+       ;; Modern SBCL: IR nodes and binds carry node-source-path.
+       (let ((sp (ignore-errors (sb-c::node-source-path ctx))))
+         (when sp (normalize sp)))
+       ;; Legacy structure form.
+       (ignore-errors
+         (normalize (sb-c::compiler-error-context-original-source-path ctx)))))))
 
 #+sbcl
 (defun extract-source-path-position (text)
@@ -92,15 +105,14 @@ Returns (line . col) or NIL."
 #+sbcl
 (defun extract-position-from-source-path (source-path text)
   "Convert an SBCL source-path to (line . col).
-SOURCE-PATH is like (ORIGINAL-SOURCE-START form-idx subform-idx ...) where
-each index after the top-level form index navigates into a nested sub-form."
-  (let ((oss-pos (position 'sb-c::original-source-start source-path)))
-    (when oss-pos
-      (let* ((indices (subseq source-path (1+ oss-pos)))
-             (form-idx (first indices))
-             (sub-indices (rest indices)))
-        (when (and form-idx (integerp form-idx))
-          (navigate-source-path text form-idx sub-indices))))))
+SOURCE-PATH is (FORM-IDX . SUB-INDICES) as returned by
+EXTRACT-SOURCE-PATH-FROM-CONTEXT: FORM-IDX selects the top-level form
+and SUB-INDICES descend into nested sub-forms in outer-to-inner order."
+  (when (and source-path (consp source-path))
+    (let ((form-idx (first source-path))
+          (sub-indices (rest source-path)))
+      (when (and form-idx (integerp form-idx))
+        (navigate-source-path text form-idx sub-indices)))))
 
 (defun skip-whitespace-and-comments (stream)
   "Advance STREAM past whitespace and line comments.
