@@ -51,9 +51,11 @@
                         "resolveProvider" :false)
    "linkedEditingRangeProvider" t
    "typeHierarchyProvider" t
-   "executeCommandProvider" (make-json-object
-                              "commands" (list "sextant.evalDefun"
-                                               "sextant.compileAndLoadFile"))
+   ;; No executeCommandProvider: advertising command names here makes
+   ;; vscode-languageclient register proxy commands with the same IDs,
+   ;; colliding with the extension's own registrations ("command already
+   ;; exists"), which kills the server at startup. The VS Code extension
+   ;; sends the custom requests (sextant/evalDefun etc.) directly instead.
    )
   "LSP server capabilities we advertise.")
 
