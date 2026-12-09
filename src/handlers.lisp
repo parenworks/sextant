@@ -160,7 +160,7 @@
    "capabilities" *server-capabilities*
    "serverInfo" (make-json-object
                  "name" "Sextant"
-                 "version" "0.1.0")))
+                 "version" "0.4.0")))
 
 ;;; --- Shutdown ---
 
