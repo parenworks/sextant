@@ -1403,8 +1403,7 @@ Returns a string of defmethod skeletons, or NIL."
             (dolist (m methods)
               (let* ((specializers (sb-mop:method-specializers m))
                      (qualifiers (sb-mop:method-qualifiers m))
-                     (lambda-list (sb-mop:method-lambda-list m))
-                     ;; Build placeholder args from lambda list
+                     ;; Build placeholder args from specializers
                      (args (mapcar (lambda (spec)
                                      (if (eq spec (find-class 't))
                                          '_
@@ -1418,13 +1417,8 @@ Returns a string of defmethod skeletons, or NIL."
 
 (defun method-stub-code-action (uri text line col)
   "Return an 'implement method stubs' code action if cursor is on a defgeneric."
-  (declare (ignore col))
-  (let ((line-text (if (> line 0)
-                        (let ((lines (uiop:split-string text :separator '(#\Newline))))
-                          (if (< line (length lines)) (nth line lines) ""))
-                        "")))
-    (when (and (search "defgeneric" line-text)
-               (search (symbol-at-position text line col) line-text))
+  (let ((line-text (nth line (uiop:split-string text :separator '(#\Newline)))))
+    (when (and line-text (search "defgeneric" line-text :test #'char-equal))
       (let* ((gf-name (symbol-at-position text line col))
              (stub (when gf-name (generic-function-methods-skeleton gf-name))))
         (when stub

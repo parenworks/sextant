@@ -97,62 +97,14 @@ NAME is returned as an uppercase string."
 ;;; --- Read-based file indexing ---
 
 (defun index-file (path)
-  "Index a single source file at PATH.
-Reads all top-level forms with CL:READ and records definitions.
-Returns the number of definitions found."
-  (let ((definitions nil)
-        (file-path nil))
-    (handler-case
-        (with-open-file (stream path :direction :input
-                                     :if-does-not-exist nil)
-          (when stream
-            (setf file-path (namestring (truename path)))
-            (let ((*package* (or (find-package "COMMON-LISP-USER")
-                                 *package*))
-                  (*read-eval* nil)
-                  (text (alexandria:read-file-into-string path)))
-              ;; Read all top-level forms, tracking file position
-              (let ((form-positions nil))
-                ;; First pass: collect file positions before each form
-                (file-position stream 0)
-                (loop
-                  (let ((pos (file-position stream)))
-                    (handler-case
-                        (let ((form (read stream nil *eof-form*)))
-                          (when (eq form *eof-form*) (return))
-                          (push (cons pos form) form-positions))
-                      (error () (return)))))
-                ;; Process collected forms
-                (dolist (pos-form (nreverse form-positions))
-                  (let* ((pos (car pos-form))
-                         (form (cdr pos-form))
-                         (line-col (offset-to-line-col text
-                                     (min pos (length text))))
-                         (def-info (definition-form-p form)))
-                    (when def-info
-                      (destructuring-bind (kind name arglist) def-info
-                        (push (make-index-entry
-                               :name name
-                               :package (package-name *package*)
-                               :kind kind
-                               :file file-path
-                               :line (car line-col)
-                               :col (cdr line-col)
-                               :arglist arglist
-                               :uri (path-to-uri file-path))
-                              definitions)))))
-                ;; Store definitions first so references to this file's own
-                ;; definitions are indexed in the same pass
-                (bt:with-lock-held (*index-lock*)
-                  (remove-file-from-index file-path)
-                  (dolist (def definitions)
-                    (push def (gethash (index-entry-name def) *definition-index*)))
-                  (setf (gethash file-path *indexed-files*) (get-universal-time)))
-                ;; Then collect references from this file
-                (index-references-in-text text file-path)))))
-      (error (e)
-        (lsp-log "Index error for ~a: ~a" path e)))
-    (length definitions)))
+  "Index a UTF-8 file using the same character offsets as an open buffer."
+  (handler-case
+      (let* ((file (truename path))
+             (text (read-file-into-string file :external-format :utf-8)))
+        (index-buffer (path-to-uri (namestring file)) text :from-disk t))
+    (error (e)
+      (lsp-log "Index error for ~a: ~a" path e)
+      0)))
 
 (defun index-references-in-text (text file-path)
   "Scan TEXT for symbol references and add them to *reference-index*.
@@ -270,7 +222,7 @@ Runs in O(length of text), independent of how many known names exist."
 
 ;;; --- Buffer indexing (for unsaved content) ---
 
-(defun index-buffer (uri text)
+(defun index-buffer (uri text &key from-disk)
   "Index the in-memory buffer TEXT for document URI.
 Used for didOpen/didChange to keep the index current before saving."
   (let ((file-path (uri-to-path uri))
@@ -282,7 +234,7 @@ Used for didOpen/didChange to keep the index current before saving."
                 (*read-eval* nil))
             ;; Read forms and track positions
             (loop
-              (let ((pos (file-position stream)))
+              (let ((pos (skip-whitespace-and-comments stream)))
                 (handler-case
                     (let ((form (read stream nil *eof-form*)))
                       (unless (eq form *eof-form*)
@@ -308,6 +260,8 @@ Used for didOpen/didChange to keep the index current before saving."
     ;; Update global index
     (bt:with-lock-held (*index-lock*)
       (remove-file-from-index file-path)
+      (when from-disk
+        (setf (gethash file-path *indexed-files*) (get-universal-time)))
       (dolist (def definitions)
         (push def (gethash (index-entry-name def) *definition-index*))))
     ;; Index references too, so an open-but-unsaved buffer participates in

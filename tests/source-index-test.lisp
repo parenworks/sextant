@@ -56,6 +56,25 @@
          (is (= 1 (length (index-lookup-definitions "after-keyword")))))
     (clear-index)))
 
+(test disk-and-buffer-index-the-form-not-its-leading-comments
+  (uiop:with-temporary-file (:pathname path :stream stream :type "lisp" :external-format :utf-8)
+    (let ((text (format nil ";; ~A~%~%   (defun first-target () 1)~%#| comment |#~% (defun next-target () 2)"
+                        (make-string 12 :initial-element (code-char #x3bb)))))
+      (write-string text stream)
+      (finish-output stream)
+      (unwind-protect
+           (dolist (source '(:disk :buffer))
+             (clear-index)
+             (ecase source
+               (:disk (sextant::index-file path))
+               (:buffer (index-buffer (path-to-uri (namestring path)) text)))
+             (flet ((position-of (name)
+                      (let ((entry (first (index-lookup-definitions name))))
+                        (cons (sextant::index-entry-line entry) (sextant::index-entry-col entry)))))
+               (is (equal '(2 . 3) (position-of "first-target")))
+               (is (equal '(4 . 1) (position-of "next-target")))))
+        (clear-index)))))
+
 ;;; --- Form-number to position conversion ---
 
 (test form-number-to-position-locates-nth-form
