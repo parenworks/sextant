@@ -76,7 +76,7 @@ class Framer:
 
 
 def write_message(stream, obj):
-    body = json.dumps(obj).encode("utf-8")
+    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
     stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii"))
     stream.write(body)
     stream.flush()
@@ -124,12 +124,16 @@ def main():
     try:
         write_message(proc.stdin, {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"processId": None, "rootUri": None, "capabilities": {}},
+            "params": {"processId": None, "rootUri": None,
+                       "capabilities": {"general": {"positionEncodings": ["utf-32"]}}},
         })
         resp = framer.read_response(1)
         name = resp.get("result", {}).get("serverInfo", {}).get("name")
         if name != "Sextant":
             fail(proc, f"initialize: expected serverInfo.name == 'Sextant', got {name!r}")
+        caps = resp["result"].get("capabilities", {})
+        if caps.get("positionEncoding") != "utf-32" or not caps.get("hoverProvider"):
+            fail(proc, f"initialize: incorrect LSP capabilities: {caps!r}")
 
         write_message(proc.stdin, {
             "jsonrpc": "2.0", "method": "initialized", "params": {},
@@ -140,7 +144,7 @@ def main():
             "jsonrpc": "2.0", "method": "textDocument/didOpen",
             "params": {"textDocument": {
                 "uri": uri, "languageId": "lisp", "version": 1,
-                "text": "(mapcar #'identity '(1 2 3))\n",
+                "text": ";; \u03bb\U0001f600\n(mapcar #'identity '(1 2 3))\n",
             }},
         })
 
@@ -148,7 +152,7 @@ def main():
             "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
             "params": {
                 "textDocument": {"uri": uri},
-                "position": {"line": 0, "character": 4},
+                "position": {"line": 1, "character": 4},
             },
         })
         resp = framer.read_response(2)
@@ -158,14 +162,17 @@ def main():
             fail(proc, f"hover: expected non-empty contents.value, got {result!r}")
 
         write_message(proc.stdin, {"jsonrpc": "2.0", "id": 3, "method": "shutdown"})
-        framer.read_response(3)
+        shutdown = framer.read_response(3)
+        if "error" in shutdown or "result" not in shutdown or shutdown["result"] is not None:
+            fail(proc, f"shutdown: expected a null result, got {shutdown!r}")
         write_message(proc.stdin, {"jsonrpc": "2.0", "method": "exit"})
 
         try:
-            proc.wait(timeout=SHUTDOWN_GRACE)
+            status = proc.wait(timeout=SHUTDOWN_GRACE)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            fail(proc, "server did not exit after the exit notification")
+        if status != 0:
+            fail(proc, f"server exited with status {status}")
 
         print("smoke check passed")
         sys.exit(0)
