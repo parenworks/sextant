@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+          - os: macos-15
+            platform: macos-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Roswell (sbcl-bin)
+        env:
+          LISP: sbcl-bin
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-roswell.sh" \
+            https://raw.githubusercontent.com/roswell/roswell/6693cc70f469d0b76056963037f5a6582dccbafd/scripts/install-for-ci.sh
+          sh "$RUNNER_TEMP/install-roswell.sh"
+
+      - name: Resolve roswell-managed sbcl onto PATH
+        run: |
+          echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
+          ros_home="${ROSWELL_HOME:-$HOME/.roswell}"
+          sbcl_bin=$(find "$ros_home/impls" -type f -path '*/sbcl-bin/*/bin/sbcl' | head -1)
+          [ -n "$sbcl_bin" ] || { echo "no roswell sbcl-bin under $ros_home/impls" >&2; exit 1; }
+          dirname "$sbcl_bin" >> "$GITHUB_PATH"
+          echo "SBCL_HOME=$(dirname "$sbcl_bin")/../lib/sbcl" >> "$GITHUB_ENV"
+
+      - name: Verify sbcl (core compression support)
+        run: sbcl --non-interactive --eval '(unless (find :sb-core-compression *features*) (sb-ext:exit :code 1))'
+
+      - name: Bootstrap Quicklisp
+        run: |
+          curl -fsSL -o /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+          sbcl --non-interactive --load /tmp/quicklisp.lisp --eval '(quicklisp-quickstart:install)'
+
+      - name: Test
+        run: make test
+
+      - name: Install this checkout with Roswell and test its launcher
+        run: |
+          mkdir -p "$HOME/.roswell/local-projects"
+          ln -s "$GITHUB_WORKSPACE" "$HOME/.roswell/local-projects/sextant"
+          ros install sextant
+          test -x "$HOME/.roswell/bin/sextant"
+          cd "$RUNNER_TEMP"
+          python3 "$GITHUB_WORKSPACE/ci/smoke_check.py" "$HOME/.roswell/bin/sextant"
+
+      - name: Build
+        run: make build
+
+      - name: Smoke check
+        run: python3 ci/smoke_check.py ./sextant
+
+      - name: Rename binary for release
+        run: mv sextant sextant-${{ matrix.platform }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sextant-${{ matrix.platform }}
+          path: sextant-${{ matrix.platform }}
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: sextant-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for platform in linux-x64 linux-arm64 macos-arm64; do
+            test -s "dist/sextant-$platform"
+          done
+          gh release create "$GITHUB_REF_NAME" --verify-tag dist/sextant-* \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --repo "$GITHUB_REPOSITORY"

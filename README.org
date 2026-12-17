@@ -68,6 +68,37 @@ make
 
 This produces a =sextant= executable (~16MB compressed).
 
+** Installing via Roswell
+
+If you have [[https://roswell.github.io/][Roswell]] installed:
+
+#+begin_src bash
+ros install parenworks/sextant
+#+end_src
+
+This installs the launcher from the default branch into =~/.roswell/bin=.
+Use SBCL with Roswell's Quicklisp enabled and put that directory on your PATH.
+
+To test an unmerged checkout instead, run the following from its root
+in a clean Roswell environment. The symbolic link must not already exist;
+keep this checkout in place while using its launcher.
+
+#+begin_src bash
+mkdir -p "$HOME/.roswell/local-projects"
+ln -s "$PWD" "$HOME/.roswell/local-projects/sextant"
+ros install sextant
+test -x "$HOME/.roswell/bin/sextant" &&
+  python3 ci/smoke_check.py "$HOME/.roswell/bin/sextant"
+#+end_src
+
+** Testing and releases
+
+=make test= runs FiveAM. After =make build=, run
+=python3 ci/smoke_check.py ./sextant= for an LSP round trip over stdio.
+CI checks the installed launcher and the standalone executable on Linux
+x64, Linux ARM64 and macOS ARM64. Only a pushed =v*= tag triggers release
+publication. Mark a downloaded binary executable before running it.
+
 ** Emacs Setup (eglot)
 
 #+begin_src emacs-lisp
@@ -172,14 +203,27 @@ sextant/
   src/
     package.lisp         ; Package definition
     json.lisp            ; Minimal JSON reader/writer (no deps)
-    transport.lisp       ; LSP JSON-RPC over stdio
-    document.lisp        ; Open file tracking, s-expression utilities
+    transport.lisp       ; LSP JSON-RPC over stdio (UTF-8 framed)
+    document.lisp        ; Open file tracking, position encoding,
+                         ;   s-expression and definition-form utilities
+    source-index.lisp    ; Source indexer: definitions/references via CL:READ
     lisp-introspection.lisp  ; Query running SBCL for docs/completions/defs/refs
-    diagnostics.lisp     ; Linting via compile-file + SBCL condition capture
-    handlers.lisp        ; LSP method dispatch (all 22 methods)
+    diagnostics.lisp     ; Linting via compile-file + SBCL condition capture,
+                         ;   debounced on a single worker thread
+    handlers.lisp        ; LSP method dispatch
+    debugger.lisp        ; SBCL debugger hook for DAP (debuggee threads only)
+    dap-handlers.lisp    ; DAP request/event handlers
+    dap-server.lisp      ; DAP TCP listener on localhost:6009
     server.lisp          ; Main message loop
     main.lisp            ; Entry point
+  tests/                 ; FiveAM test suite (asdf:test-system sextant)
 #+end_src
+
+On =initialize= the server negotiates the =utf-32= position encoding when the
+client offers it (its columns count codepoints) and indexes the workspace root
+directory in the background, so definitions, references and workspace symbols
+work before any file is opened. Definitions found in open-but-unsaved buffers
+are indexed incrementally on every change.
 
 ** How It Works
 
