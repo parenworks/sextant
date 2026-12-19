@@ -1,4 +1,4 @@
-.PHONY: build clean test
+.PHONY: build clean test test-emacs
 OUTPUT ?= sextant
 
 build:
@@ -16,8 +16,13 @@ test:
 	sbcl --non-interactive \
 		--eval '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
 		--eval '(push (truename "./") asdf:*central-registry*)' \
-		--eval '(push (truename "extensions/fluxion/") asdf:*central-registry*)' \
-		--eval '(ql:quickload :sextant-fluxion)' --load extensions/fluxion/test.lisp
+		--eval '(dolist (dir (uiop:subdirectories "extensions/")) (push (truename dir) asdf:*central-registry*))' \
+		--eval '(ql:quickload :sextant)' \
+		--load tests/providers.lisp --load extensions/fluxion/test.lisp
+
+test-emacs:
+	SEXTANT="$(abspath $(OUTPUT))" emacs -Q --batch -L emacs -l sextant-tests.el \
+		-f ert-run-tests-batch-and-exit
 
 clean:
 	rm -f sextant

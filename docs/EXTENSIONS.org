@@ -51,6 +51,36 @@ Inspect the running server with =M-:= in an Eglot-managed buffer:
 
 The result lists =available= and =active= names. =--list-extensions=
 prints registered names before LSP initialization and exits.
+The =sextant/describeExtension= request takes ={"name":"kairos"}= and
+returns the provider's name, class documentation and active flag, or null.
+The [[file:../emacs/sextant.el][Emacs manager]] uses these requests and keeps the selection in
+=sextant-profiles.json= under the Emacs user directory, keyed by canonical
+project root. The list of modules on the command line is the trust boundary;
+an empty selection disables callbacks but does not unload ASDF systems.
+
+** Example workspaces
+
+For a web project, try =fluxion,spinneret,parenscript,lattice,asdf=.
+Add =kairos= for temporal queries or =postgresql= for Postmodern SQL.
+The first matching point provider wins. Compiler diagnostics and extension
+diagnostics are additive. Try these forms in a scratch Common Lisp file:
+
+#+begin_src lisp
+(kairos:defschema (:project/name :db.type/string))
+(kairos:q :select (?name ?state) :where ((?p :project/name ?name)))
+(spinneret:with-html-string (:img :src "moon.svg"))
+(ps:ps (chain document (query-selector "#mission")))
+(defparameter *ddl* "CREATE TABLE projects (id integer, title text)")
+(postmodern:query "SELECT title FROM projects")
+#+end_src
+
+The query warns about =?state= and the image lacks an =:alt=. Jump from
+=title= in the query to the DDL or hover over =query-selector=. No DDL
+or queries need to be executed. Use =--no-compile= for source-only checks
+if the compiler image lacks these packages. Parenscript macroexpansion
+diagnostics require compilation and Parenscript in that image. SQL analysis
+assumes simple literal statements, not escaped strings, joins, quoted
+identifiers, migrations or a live database catalog.
 
 * Write a module
 
@@ -111,6 +141,16 @@ use a CompletionList for completion. Use =make-json-object=, =json-get= and
 =make-range= accepts a source string and half-open character offsets.
 =next-token= skips comments in conventional Lisp source without READ or
 EVAL. It does not implement arbitrary readtables or reader conditionals.
+
+The optional =sextant.source= package in =sextant/extensions= provides
+=nodes= (flat source order), =children=, =parent=, =node-at=, =head=,
+=argument= (operator at index zero), =word= (lowercased), =literal=,
+=option= and =inside=. Incomplete lists extend to EOF. Do not mutate the
+shared nodes. Use =closed-p= to defer checks on incomplete forms.
+=indexed-extension= stores lists of records returned by =index-document=
+for open documents; =workspace-records= returns their combined snapshot.
+Use =choices=, =issue=, =span=, =hover= and =location= for common results.
+Provide a class docstring for the Emacs description command.
 
 Diagnostics may run concurrently with edits. Use the supplied snapshot
 and protect shared state. An edit in one document does not schedule new

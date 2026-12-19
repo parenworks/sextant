@@ -1,0 +1,63 @@
+;;; sextant-tests.el --- Workspace profile integration tests -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'sextant)
+
+(defun sextant-test--await (predicate)
+  (let ((deadline (+ (float-time) 14)))
+    (while (and (not (funcall predicate)) (< (float-time) deadline))
+      (accept-process-output nil 0.1))
+    (should (funcall predicate))))
+
+(ert-deftest sextant-workspace-profiles ()
+  (skip-unless (getenv "SEXTANT"))
+  (let* ((sextant-program (getenv "SEXTANT"))
+         (sextant-module-directory (or (getenv "SEXTANT_MODULES")
+                                       (expand-file-name "extensions/")))
+         (sextant-arguments '("--no-dap" "--no-compile"))
+         (eglot-server-programs '((lisp-mode . sextant-contact)))
+         (eglot-sync-connect 10)
+         (eglot-autoshutdown nil)
+         (root (make-temp-file "sextant-profiles-" t))
+         (sextant-profile-file (expand-file-name "profiles.json" root))
+         (file (expand-file-name "project.lisp" root))
+         (buffer (progn (write-region "(spinneret:with-html (:img))\n" nil file nil 'silent)
+                        (find-file-noselect file))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (apply #'eglot (eglot--guess-contact))
+          (sextant-test--await #'eglot-managed-p)
+          (should (= 7 (length (plist-get (sextant--status) :available))))
+          (should (string-match-p "HTML" (plist-get (sextant--describe "spinneret") :description)))
+          (sextant-list-extensions)
+          (with-current-buffer "*Sextant Extensions*"
+            (should (= 7 (length tabulated-list-entries)))
+            (sextant-describe-extension "kairos")
+            (sextant-disable-extension "spinneret"))
+          (sextant-test--await #'eglot-managed-p)
+          (should-not (seq-contains-p (plist-get (sextant--status) :active) "spinneret" #'equal))
+          (sextant-enable-extension "spinneret")
+          (sextant-test--await #'eglot-managed-p)
+          (flymake-start nil t)
+          (sextant-test--await
+           (lambda () (seq-some (lambda (d) (string-match-p "alt" (flymake-diagnostic-text d)))
+                                (flymake-diagnostics))))
+          (sextant-project-profile '("asdf" "kairos"))
+          (sextant-test--await #'eglot-managed-p)
+          (should (equal ["asdf" "kairos"] (plist-get (sextant--status) :active)))
+          (sextant-project-profile nil)
+          (sextant-test--await #'eglot-managed-p)
+          (should (equal [] (plist-get (sextant--status) :active)))
+          (should-error (sextant-enable-extension "unknown") :type 'user-error)
+          (sextant-project-profile :default)
+          (sextant-test--await #'eglot-managed-p)
+          (should (= 7 (length (plist-get (sextant--status) :active))))
+          (should (zerop (hash-table-count (sextant--profiles)))))
+      (with-current-buffer buffer
+        (when (eglot-current-server) (eglot-shutdown (eglot-current-server))))
+      (kill-buffer buffer)
+      (delete-file file)
+      (when (file-exists-p sextant-profile-file) (delete-file sextant-profile-file))
+      (delete-directory root))))
+
+;;; sextant-tests.el ends here

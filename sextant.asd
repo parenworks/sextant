@@ -8,7 +8,8 @@
                              (:file "json")
                              (:file "transport")
                              (:file "document")
-                             (:file "extensions")))))
+                             (:file "extensions")
+                             (:file "source")))))
 
 (defsystem "sextant"
   :version "0.4.0"

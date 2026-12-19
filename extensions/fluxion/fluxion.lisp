@@ -1,11 +1,12 @@
 (defpackage :sextant-fluxion
-  (:use :cl :sextant.ext)
+  (:use :cl :sextant.ext :sextant.source)
   (:import-from :alexandria #:assoc-value #:starts-with-subseq #:hash-table-values))
 (in-package :sextant-fluxion)
 
 (defclass fluxion (extension)
   ((documents :initform (make-hash-table :test 'equal) :reader documents)
-   (lock :initform (bt:make-lock "fluxion-index") :reader index-lock)))
+   (lock :initform (bt:make-lock "fluxion-index") :reader index-lock))
+  (:documentation "Navigate action routes, components, lifecycle methods and reactive accessors. Suggest repairs for unknown actions."))
 
 (defmethod completion-triggers ((provider fluxion)) '("/"))
 
@@ -13,7 +14,32 @@
 ;;; package nicknames used by the application need not exist in Sextant.
 (defstruct fx-action class name uri range)
 (defstruct fx-route id name start end)
-(defstruct fx-index components actions routes)
+(defstruct fx-index components actions routes symbols)
+(defstruct fx-symbol name class role location)
+
+(defun index-symbols (index uri text)
+  (labels ((record (node class role)
+             (when (word node)
+               (push (make-fx-symbol :name (word node) :class class :role role
+                                     :location (location uri text node))
+                     (fx-index-symbols index)))))
+    (loop for form in (nodes text) for op = (head form) when op do
+      (let ((short (subseq op (1+ (or (position #\: op :from-end t) -1))))
+            (name (argument form 1)))
+        (cond
+          ((and (equal short "defcomponent") (word name))
+           (record name (word name) :component)
+           (let ((slots (option form ":slots")))
+             (when slots
+               (dolist (slot (children slots))
+                 (when (equal (word (option slot ":cell")) "t")
+                   (record (or (option slot ":accessor") (argument slot 0)) (word name) :cell))))))
+          ((equal short "defaction") (record name (word name) :action))
+          ((and (equal short "defmethod") (word name)
+                (cl-ppcre:scan "(^|:)component-(mounted|unmounted|connected)$" (word name)))
+           (let ((class (argument (argument (argument form 2) 0) 1)))
+             (record class (word class) (word name))
+             (record name (word class) :hook))))))))
 
 (defun fx-scan (uri text)
   (let ((index (make-fx-index))
@@ -21,8 +47,10 @@
         (cursor 0))
     (unless (or (search "defaction" text :test #'char-equal)
                 (search "defcomponent" text :test #'char-equal)
-                (search "/action/" text))
+                (search "/action/" text)
+                (search "component-" text))
       (return-from fx-scan index))
+    (index-symbols index uri text)
     (loop for (start end) = (multiple-value-list (next-token text cursor))
           while start do
       (setf cursor end)
@@ -84,11 +112,39 @@
                             class)
               when (equal key id) collect action)))
 
+(defun component-info (provider operation text offset)
+  (let* ((node (node-at text offset))
+         (name (word node))
+         (all (bt:with-lock-held ((index-lock provider))
+                (loop for index being the hash-values of (documents provider)
+                      append (fx-index-symbols index))))
+         (hit (find name all :key #'fx-symbol-name :test #'equal)))
+    (when hit
+      (let* ((class (fx-symbol-class hit))
+             (related (remove-if-not (lambda (s) (equal class (fx-symbol-class s))) all))
+             (accessor (eq :cell (fx-symbol-role hit))))
+        (case operation
+          (:definition
+           (let ((target (if accessor hit (find :component related :key #'fx-symbol-role))))
+             (when target (fx-symbol-location target))))
+          (:references
+           (loop for s in related unless (member (fx-symbol-role s) '(:hook :cell))
+                 collect (fx-symbol-location s)))
+          (:hover
+           (if accessor (hover "Fluxion: `~A` reads/writes a reactive cell on `~A`." name class)
+               (hover "Fluxion component `~A`~%~%Reactive cells: ~{~A~^, ~}~%~%Lifecycle: ~{~A~^, ~}"
+                      class (loop for s in related when (eq (fx-symbol-role s) :cell)
+                                    collect (fx-symbol-name s))
+                      (loop for s in related when (stringp (fx-symbol-role s))
+                              collect (fx-symbol-role s))))))))))
+
 (defmethod at-point ((provider fluxion) operation uri text line col)
   (let* ((local (bt:with-lock-held ((index-lock provider)) (gethash uri (documents provider))))
          (routes (and local (fx-index-routes local)))
-         (offset (and routes (line-col-to-offset text line col)))
+         (offset (line-col-to-offset text line col))
          (route (find-if (lambda (r) (<= (fx-route-start r) offset (fx-route-end r))) routes)))
+    (unless route
+      (return-from at-point (component-info provider operation text offset)))
     (when route
       (let* ((indices (bt:with-lock-held ((index-lock provider))
                         (cons local (remove local (hash-table-values (documents provider))))))
@@ -130,5 +186,29 @@
                      "source" "Fluxion" "severity" 2 "code" "unresolved-action"
                      "message" (format nil "No :~a handler for ~a in open buffers. Known: ~{~a~^, ~}."
                                        name (fx-route-id route) (mapcar #'fx-action-name actions))))))
+
+(defmethod code-actions ((provider fluxion) uri text range context)
+  (let* ((pos (json-get range "start"))
+         (offset (line-col-to-offset text (json-get pos "line") (json-get pos "character")))
+         (local (fx-scan uri text))
+         (indices (bt:with-lock-held ((index-lock provider))
+                    (hash-table-values (documents provider))))
+         (kinds (json-get context "only")))
+    (when (or (null kinds) (member "quickfix" kinds :test #'equal))
+      (loop for route in (fx-index-routes local)
+            for names = (remove-duplicates (mapcar #'fx-action-name
+                                                   (fx-actions-for (fx-route-id route) indices))
+                                          :test #'equal)
+            when (and (<= (fx-route-start route) offset (fx-route-end route))
+                      (not (member (fx-route-name route) names :test #'string-equal)))
+              append
+                (loop for name in names
+                      for edit = (make-json-object "range" (make-range text (fx-route-start route)
+                                                                       (fx-route-end route))
+                                                   "newText" name)
+                      collect (make-json-object
+                               "title" (format nil "Use Fluxion action :~A" name)
+                               "kind" "quickfix"
+                               "edit" (make-json-object "changes" (list (cons uri (list edit))))))))))
 
 (register-extension "fluxion" 'fluxion)

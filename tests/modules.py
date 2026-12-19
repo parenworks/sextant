@@ -60,7 +60,8 @@ def session(directory, modules, selection=None, text=TEXT):
         args.extend(['--module', module])
     run = subprocess.run(args, cwd=directory, input=b''.join(messages), capture_output=True,
                          env=dict(os.environ, SEXTANT_LOG=str(directory / 'test.log')),
-                         timeout=18, check=True)
+                         timeout=18)
+    assert run.returncode == 0, run.stderr.decode()
     data = run.stdout
     replies, diagnostics = {}, []
     while data:

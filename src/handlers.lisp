@@ -71,6 +71,8 @@
                  (handle-shutdown))
                 ((string= method "sextant/extensions")
                  (extension-status))
+                ((string= method "sextant/describeExtension")
+                 (describe-extension (json-get params "name")))
                 ((string= method "textDocument/hover")
                  (handle-hover params))
                 ((string= method "textDocument/completion")

@@ -17,3 +17,10 @@
            #:make-json-object #:json-get #:json-empty-array #:make-range #:next-token
            #:line-col-to-offset #:offset-to-line-col #:symbol-at-position
            #:lsp-log))
+
+(defpackage :sextant.source
+  (:use :cl :sextant.ext)
+  (:export #:nodes #:node-at #:form-p #:closed-p #:children #:parent
+           #:start #:end #:word #:literal #:head #:argument #:option #:inside
+           #:span #:location #:hover #:choices #:issue #:contains-offset-p
+           #:indexed-extension #:index-document #:workspace-records))

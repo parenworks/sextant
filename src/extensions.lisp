@@ -79,6 +79,7 @@ Skips comments without invoking the Lisp reader. Not a full readtable."
 (in-package :sextant)
 
 (defvar *active-extensions* nil)
+(defvar *source-cache* nil)
 
 (defun invoke-extension (entry function &rest args)
   ;; In particular, FORMAT T in a module must not corrupt the stdio stream.
@@ -115,17 +116,27 @@ Skips comments without invoking the Lisp reader. Not a full readtable."
     (setf *active-extensions* (nreverse *active-extensions*))))
 
 (defun extensions-update (uri text)
-  (dolist (entry *active-extensions*)
-    (invoke-extension entry 'sextant.ext:update-document uri text)))
+  (let ((*source-cache* nil))
+    (dolist (entry *active-extensions*)
+      (invoke-extension entry 'sextant.ext:update-document uri text))))
 
 (defun extension-at-point (operation uri text line column)
-  (loop for entry in *active-extensions*
-        thereis (invoke-extension entry 'sextant.ext:at-point operation uri text line column)))
+  (let ((*source-cache* nil))
+    (loop for entry in *active-extensions*
+          thereis (invoke-extension entry 'sextant.ext:at-point operation uri text line column))))
 
 (defun extension-results (function &rest args)
-  (loop for entry in *active-extensions*
-        for result = (apply #'invoke-extension entry function args)
-        when (alexandria:proper-list-p result) append result))
+  (let ((*source-cache* nil))
+    (loop for entry in *active-extensions*
+          for result = (apply #'invoke-extension entry function args)
+          when (alexandria:proper-list-p result) append result)))
+
+(defun describe-extension (name)
+  (let ((class (cdr (assoc name sextant.ext::*registry* :test #'equal))))
+    (when class
+      (make-json-object "name" name
+                        "description" (or (documentation class 'type) "No documentation.")
+                        "active" (if (assoc name *active-extensions* :test #'equal) t :false)))))
 
 (defun extension-status ()
   (make-json-object "available" (or (sextant.ext:registered-extensions) (json-empty-array))

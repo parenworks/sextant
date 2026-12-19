@@ -7,8 +7,34 @@
 A Language Server Protocol (LSP) implementation for Common Lisp, written in Common Lisp.
 
 Sextant runs as an SBCL process that speaks LSP over stdio. It queries its own running
-Lisp image for symbol information, giving you a full-featured editing experience in any
-LSP-capable editor.
+Lisp image for symbol information. The core understands Common Lisp. Optional
+ASDF modules teach it the conventions of a library, project or embedded
+language. The same LSP connection provides navigation, completion and
+diagnostics in the same buffer, even when a form mixes several libraries.
+
+** One server, project-specific intelligence
+
+[[file:docs/EXTENSIONS.org][Write your own provider]] or try the seven providers in [[file:extensions/][extensions/]].
+They are independent of the editor. [[file:emacs/sextant.el][The Emacs manager]] adds per-project
+selection through Eglot; other clients can send the same LSP options.
+
+| Provider | What it understands today |
+|----------+----------------------------|
+| [[file:extensions/kairos/kairos.lisp][Kairos]] | Literal schema attributes, type and cardinality hover, simple query bindings and literal type checks |
+| [[file:extensions/fluxion/fluxion.lisp][Fluxion]] | Routes, action fixes, reactive accessors, component declarations and lifecycle references |
+| [[file:extensions/spinneret/spinneret.lisp][Spinneret]] | Common HTML elements and attributes, selected nesting checks and image alternative text |
+| [[file:extensions/parenscript/parenscript.lisp][Parenscript]] | Selected browser APIs, JavaScript names and malformed forms; real macro compilation via SBCL when Parenscript is loaded |
+| [[file:extensions/asdf/systems.lisp][ASDF]] | System and sibling dependencies, source registry checks and literal component paths |
+| [[file:extensions/postgresql/postgresql.lisp][PostgreSQL]] | SQL keyword and field completion, table checks and definitions from simple CREATE TABLE strings |
+| [[file:extensions/lattice/lattice.lisp][Lattice]] | Local cell definitions, consumers, downstream propagation and possible feedback paths |
+
+These are source-based checks, not a simulation of the running application.
+Indexes use open buffers, not a scan of the project. Database providers do
+not connect to a database. SQL supports simple unquoted identifiers in
+literal query strings, not arbitrary joins or generated SQL. Lattice follows
+direct =cell-value= reads and explicit propagator lists within one =let= or
+=let*= scope. Generated code, custom readtables and dynamic registration can
+make results incomplete. See [[file:docs/EXTENSIONS.org][the guide]] for limitations and examples.
 
 ** Features
 
@@ -69,12 +95,18 @@ make
 This produces a =sextant= executable (~16MB compressed). Use
 =make build OUTPUT=/absolute/path/to/sextant= to stage another copy.
 Run =make test= with Python 3 for the isolated LSP and provider tests.
+After building, =make test-emacs= exercises all five commands with Eglot in
+a temporary project. It uses a temporary profile file.
 
 ** Optional language extensions
 
 The default executable provides Common Lisp support only. Repeat
 =--module= with absolute paths to trusted ASDF systems. Modules can
-live outside this repository. No rebuild is needed to add one.
+live outside this repository. Adding or editing a module does not require
+rebuilding the executable. On a fresh server start ASDF compiles changed
+sources and reuses cached FASLs. Rebuild only for changes to core code,
+the embedded extension API or preloaded libraries. For this revision
+upgrade the core once before loading modules that use =sextant.source=.
 
 #+begin_src sh
 ./sextant --module "$PWD/extensions/fluxion/sextant-fluxion.asd" \
@@ -94,7 +126,10 @@ must enable the Fluxion module after upgrading.
 =kairos:q-all= forms. In a simple query, jump from a projected variable
 to its pattern or input binding. A projected variable absent from both
 =:where= and =:in= gets a warning. Complex clauses and aggregates are
-skipped. This is not schema validation and does not open a database.
+skipped. Open =kairos:defschema= or =kairos:defattribute= declarations
+alongside the query for attribute completion and definition lookup.
+Unknown attributes in known namespaces and simple type mismatches are
+advisory, since other schemas may not be open.
 
 *** Fluxion action routes
 
@@ -115,6 +150,38 @@ project packages to be loaded in the server image.
 See [[https://github.com/parenworks/Fluxion/tree/main/emacs][fluxion-mode]] for Emacs commands and an Eglot integration check.
 
 ** Emacs Setup (eglot)
+
+For the module manager, adjust the trusted checkout path below:
+
+#+begin_src emacs-lisp
+(let ((root (expand-file-name "~/SourceCode/sextant/")))
+  (add-to-list 'load-path (expand-file-name "emacs" root))
+  (require 'sextant)
+  (setq sextant-program (expand-file-name "sextant" root)
+        sextant-module-directory (expand-file-name "extensions" root)))
+(add-to-list 'eglot-server-programs '(lisp-mode . sextant-contact))
+(add-hook 'lisp-mode-hook #'eglot-ensure)
+#+end_src
+
+Run =M-x sextant-list-extensions= in a managed Lisp buffer.
+
+| Command | List key | Effect |
+|---------+----------+--------|
+| =sextant-list-extensions= | g | Show registered providers and active state |
+| =sextant-describe-extension= | RET | Show provider documentation |
+| =sextant-enable-extension= | e | Add a provider for this project |
+| =sextant-disable-extension= | d | Remove a provider for this project |
+| =sextant-project-profile= | p | Choose an ordered, comma-separated set |
+
+Profile changes reconnect the project's Eglot server, replacing its Lisp
+image. Unsaved buffers stay open; the separate SLY session is not restarted.
+An empty profile selects core only. =C-u M-x sextant-project-profile=
+restores the default. Profiles are local JSON data, not project Lisp.
+Only put trusted systems in =sextant-modules=: inactive providers are still
+loaded at startup. To change the launch list, shut down Eglot and start it
+again. Ordinary compiler diagnostics compile buffer text; use trusted code.
+
+For just the core without the manager:
 
 #+begin_src emacs-lisp
 ;; Add to your init.el or config
