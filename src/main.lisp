@@ -4,8 +4,51 @@
 ;;; Entry Point
 ;;; ============================================================
 
+(defun load-extension-system (file)
+  ;; Only the server launcher supplies executable paths, never an LSP message.
+  (unless (and file (uiop:absolute-pathname-p file)
+               (equal (pathname-type file) "asd") (not (wild-pathname-p file)))
+    (error "Expected --module /absolute/path/to/system.asd, got ~S" file))
+  (let* ((*standard-output* *error-output*)
+         (*compile-verbose* nil)
+         (*load-verbose* nil)
+         (path (truename file))
+         (name (pathname-name path))
+         ;; Prefer this installation over another checkout in the source registry.
+         (asdf:*central-registry* (cons (uiop:pathname-directory-pathname path)
+                                        asdf:*central-registry*)))
+    (asdf:load-asd path :name name)
+    (unless (equal path (truename (asdf:system-source-file (asdf:find-system name))))
+      (error "System ~A did not resolve to ~A" name path))
+    (asdf:load-system name)))
+
 (defun main ()
   "Entry point for the Sextant LSP server."
-  (let ((log-file (or (uiop:getenv "SEXTANT_LOG")
-                      "/tmp/sextant.log")))
-    (start-server :log-file log-file)))
+  (let ((args (uiop:command-line-arguments))
+        (log-file (or (uiop:getenv "SEXTANT_LOG") "/tmp/sextant.log"))
+        (dap-port 6009)
+        (list-p nil))
+    (handler-case
+        (progn
+          ;; Keep the embedded API usable even when the build checkout is absent.
+          (asdf:clear-configuration)
+          (setf asdf:*central-registry* nil)
+          (dolist (name '("asdf" "sextant/extensions" "alexandria"
+                          "bordeaux-threads" "cl-ppcre" "babel"))
+            (asdf:register-immutable-system name))
+          (loop while args for arg = (pop args) do
+            (cond ((equal arg "--module") (load-extension-system (pop args)))
+                  ((equal arg "--list-extensions") (setf list-p t))
+                  ((equal arg "--no-dap") (setf dap-port nil))
+                  ((equal arg "--no-compile") (setf *compile-diagnostics* nil))
+                  ((equal arg "--stdio"))
+                  ((equal arg "--help")
+                   (format t "sextant [--stdio] [--no-dap] [--no-compile] [--module /path/system.asd]... [--list-extensions]~%")
+                   (return-from main))
+                  (t (error "Unknown option ~A (see --help)" arg)))))
+      (error (e)
+        (format *error-output* "Sextant: ~A~%" e)
+        (uiop:quit 2)))
+    (if list-p
+        (format t "~{~A~%~}" (sextant.ext:registered-extensions))
+        (start-server :log-file log-file :dap-port dap-port))))

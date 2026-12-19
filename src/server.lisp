@@ -13,7 +13,7 @@
                                     :if-does-not-exist :create)))
   (lsp-log "Sextant LSP server starting...")
   ;; Start DAP server on TCP in background
-  (start-dap-server :port dap-port)
+  (when dap-port (start-dap-server :port dap-port))
   (unwind-protect
       (loop
         (let ((msg (read-lsp-message *lsp-input*)))
@@ -24,6 +24,7 @@
                 (id (json-get msg "id"))
                 (params (json-get msg "params")))
             (cond
+              ((equal method "exit") (return))
               ;; Request (has id and method)
               ((and id method)
                (let ((response (handle-request method id params)))
@@ -36,7 +37,9 @@
                (handle-notification method params))
               (t
                (lsp-log "Unknown message format"))))))
-    (stop-dap-server)
+    (stop-diagnostics)
+    (stop-extensions)
+    (when dap-port (stop-dap-server))
     (when *lsp-log*
       (lsp-log "Sextant LSP server shutting down")
       (close *lsp-log*)

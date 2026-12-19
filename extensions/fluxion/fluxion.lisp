@@ -1,38 +1,19 @@
-(in-package :sextant)
+(defpackage :sextant-fluxion
+  (:use :cl :sextant.ext)
+  (:import-from :alexandria #:assoc-value #:starts-with-subseq #:hash-table-values))
+(in-package :sextant-fluxion)
+
+(defclass fluxion (extension)
+  ((documents :initform (make-hash-table :test 'equal) :reader documents)
+   (lock :initform (bt:make-lock "fluxion-index") :reader index-lock)))
+
+(defmethod completion-triggers ((provider fluxion)) '("/"))
 
 ;;; Index only literal declarations. A buffer may be incomplete, and the
 ;;; package nicknames used by the application need not exist in Sextant.
 (defstruct fx-action class name uri range)
 (defstruct fx-route id name start end)
 (defstruct fx-index components actions routes)
-(defvar *fx-documents* (make-hash-table :test 'equal))
-(defvar *fx-lock* (bt:make-lock "fluxion-index"))
-
-(defun fx-range (text start end)
-  (flet ((position-at (offset)
-           (let ((pos (offset-to-line-col text offset)))
-             (make-json-object "line" (car pos) "character" (cdr pos)))))
-    (make-json-object "start" (position-at start) "end" (position-at end))))
-
-(defparameter *fx-token*
-  (cl-ppcre:create-scanner
-   ";[^\\n]*|#\\||\\|#|#\\\\.|\"(?:\\\\.|[^\"\\\\])*\"?|[()]|[^\\s();\"#|]+"))
-
-(defun fx-next-token (text cursor)
-  ;; Skip whole comments before tokenizing their contents: quotation marks
-  ;; inside a nested block comment need not balance.
-  (loop
-    (multiple-value-bind (start end) (cl-ppcre:scan *fx-token* text :start cursor)
-      (unless start (return))
-      (cond
-        ((char= (char text start) #\;) (setf cursor end))
-        ((and (char= (char text start) #\#) (char= (char text (1+ start)) #\|))
-         (let ((level 1))
-           (cl-ppcre:do-matches (a b "#\\||\\|#" text nil :start end)
-             (incf level (if (char= (char text a) #\#) 1 -1))
-             (when (zerop level) (setf cursor b) (return)))
-           (when (plusp level) (return))))
-        (t (return (values start end)))))))
 
 (defun fx-scan (uri text)
   (let ((index (make-fx-index))
@@ -42,7 +23,7 @@
                 (search "defcomponent" text :test #'char-equal)
                 (search "/action/" text))
       (return-from fx-scan index))
-    (loop for (start end) = (multiple-value-list (fx-next-token text cursor))
+    (loop for (start end) = (multiple-value-list (next-token text cursor))
           while start do
       (setf cursor end)
       (let* ((token (subseq text start end))
@@ -83,16 +64,16 @@
                  ((and (equal operator "defaction") (equal previous class)
                        (cl-ppcre:scan "^:[a-z0-9_-]+$" word))
                   (push (make-fx-action :class class :name (subseq word 1) :uri uri
-                                        :range (fx-range text (1+ start) end))
+                                        :range (make-range text (1+ start) end))
                         (fx-index-actions index)))))
              (setf previous word))))))
     index))
 
-(defun fx-update (uri text)
+(defmethod update-document ((provider fluxion) uri text)
   (let ((index (and text (fx-scan uri text))))
-    (bt:with-lock-held (*fx-lock*)
-      (if index (setf (gethash uri *fx-documents*) index)
-          (remhash uri *fx-documents*)))))
+    (bt:with-lock-held ((index-lock provider))
+      (if index (setf (gethash uri (documents provider)) index)
+          (remhash uri (documents provider))))))
 
 (defun fx-actions-for (id indices)
   (loop for index in indices append
@@ -103,14 +84,14 @@
                             class)
               when (equal key id) collect action)))
 
-(defun fx-at-point (uri text line col operation)
-  (let* ((local (bt:with-lock-held (*fx-lock*) (gethash uri *fx-documents*)))
+(defmethod at-point ((provider fluxion) operation uri text line col)
+  (let* ((local (bt:with-lock-held ((index-lock provider)) (gethash uri (documents provider))))
          (routes (and local (fx-index-routes local)))
          (offset (and routes (line-col-to-offset text line col)))
          (route (find-if (lambda (r) (<= (fx-route-start r) offset (fx-route-end r))) routes)))
     (when route
-      (let* ((indices (bt:with-lock-held (*fx-lock*)
-                        (cons local (remove local (hash-table-values *fx-documents*)))))
+      (let* ((indices (bt:with-lock-held ((index-lock provider))
+                        (cons local (remove local (hash-table-values (documents provider))))))
              (actions (fx-actions-for (fx-route-id route) indices))
              (action (find (fx-route-name route) actions :key #'fx-action-name :test #'string-equal)))
         (case operation
@@ -124,7 +105,7 @@
                                        (fx-action-class action) (fx-action-name action)))))
           (:completion
            (when actions
-             (let ((range (fx-range text (fx-route-start route) (fx-route-end route))))
+             (let ((range (make-range text (fx-route-start route) (fx-route-end route))))
                (make-json-object
                 "isIncomplete" :false
                 "items" (loop for name in (remove-duplicates (mapcar #'fx-action-name actions)
@@ -133,10 +114,10 @@
                                        "label" name "kind" 2 "detail" "Fluxion action"
                                        "textEdit" (make-json-object "range" range "newText" name))))))))))))
 
-(defun fx-diagnostics (uri text)
+(defmethod diagnostics ((provider fluxion) uri text)
   (let* ((local (fx-scan uri text))
-         (others (bt:with-lock-held (*fx-lock*)
-                   (loop for key being the hash-keys of *fx-documents* using (hash-value index)
+         (others (bt:with-lock-held ((index-lock provider))
+                   (loop for key being the hash-keys of (documents provider) using (hash-value index)
                          unless (equal key uri) collect index)))
          (indices (cons local others)))
     (loop for route in (fx-index-routes local)
@@ -145,7 +126,9 @@
           when (and actions (plusp (length name))
                     (not (find name actions :key #'fx-action-name :test #'string-equal)))
             collect (make-json-object
-                     "range" (fx-range text (fx-route-start route) (fx-route-end route))
+                     "range" (make-range text (fx-route-start route) (fx-route-end route))
                      "source" "Fluxion" "severity" 2 "code" "unresolved-action"
                      "message" (format nil "No :~a handler for ~a in open buffers. Known: ~{~a~^, ~}."
                                        name (fx-route-id route) (mapcar #'fx-action-name actions))))))
+
+(register-extension "fluxion" 'fluxion)

@@ -1,22 +1,25 @@
+(defsystem "sextant/extensions"
+  :description "Sextant extension protocol and shared document and LSP utilities"
+  :license "MIT"
+  :depends-on ("alexandria" "bordeaux-threads" "cl-ppcre" "babel")
+  :serial t
+  :components ((:module "src"
+                :components ((:file "package")
+                             (:file "json")
+                             (:file "transport")
+                             (:file "document")
+                             (:file "extensions")))))
+
 (defsystem "sextant"
   :version "0.4.0"
   :author "Glenn Thompson"
   :license "MIT"
   :description "A Common Lisp Language Server Protocol (LSP) implementation"
-  :depends-on ("alexandria"
-               "bordeaux-threads"
-               "cl-ppcre"
-               "babel"
-               "swank")
+  :depends-on ("sextant/extensions" "swank")
   :serial t
   :components ((:module "src"
                 :components
-                ((:file "package")
-                 (:file "json")
-                 (:file "transport")
-                 (:file "document")
-                 (:file "source-index")
-                 (:file "fluxion")
+                ((:file "source-index")
                  (:file "lisp-introspection")
                  (:file "diagnostics")
                  (:file "handlers")

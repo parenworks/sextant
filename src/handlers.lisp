@@ -25,7 +25,7 @@
                        "save" (make-json-object "includeText" t))
    "hoverProvider" t
    "completionProvider" (make-json-object
-                         "triggerCharacters" (list "(" ":" "-" "/")
+                         "triggerCharacters" (list "(" ":" "-")
                          "resolveProvider" t)
    "definitionProvider" t
    "referencesProvider" t
@@ -69,6 +69,8 @@
                  (handle-initialize params))
                 ((string= method "shutdown")
                  (handle-shutdown))
+                ((string= method "sextant/extensions")
+                 (extension-status))
                 ((string= method "textDocument/hover")
                  (handle-hover params))
                 ((string= method "textDocument/completion")
@@ -140,7 +142,6 @@
   (lsp-log "Notification: ~a" method)
   (cond
     ((string= method "initialized") nil)
-    ((string= method "exit") (uiop:quit 0))
     ((string= method "textDocument/didOpen")
      (handle-did-open params))
     ((string= method "textDocument/didChange")
@@ -155,12 +156,16 @@
 
 (defun handle-initialize (params)
   "Handle initialize request."
-  (declare (ignore params))
-  (make-json-object
-   "capabilities" *server-capabilities*
-   "serverInfo" (make-json-object
-                 "name" "Sextant"
-                 "version" "0.4.0")))
+  (activate-extensions params)
+  (let* ((capabilities (copy-tree *server-capabilities*))
+         (completion (json-get capabilities "completionProvider"))
+         (triggers (assoc "triggerCharacters" completion :test #'equal)))
+    (dolist (trigger (extension-results 'sextant.ext:completion-triggers))
+      (when (and (stringp trigger) (= 1 (length trigger)))
+        (pushnew trigger (cdr triggers) :test #'equal)))
+    (make-json-object
+     "capabilities" capabilities
+     "serverInfo" (make-json-object "name" "Sextant" "version" "0.4.0"))))
 
 ;;; --- Shutdown ---
 
@@ -168,6 +173,8 @@
 
 (defun handle-shutdown ()
   (setf *shutdown-requested* t)
+  (stop-diagnostics)
+  (stop-extensions)
   nil)
 
 ;;; --- Hover ---
@@ -181,7 +188,7 @@
          (col (json-get pos "character"))
          (text (document-text uri)))
     (when text
-      (when-let ((hover (fx-at-point uri text line col :hover)))
+      (when-let ((hover (extension-at-point :hover uri text line col)))
         (return-from handle-hover hover))
       (let ((sym-name (symbol-at-position text line col)))
         (when sym-name
@@ -205,7 +212,7 @@
          (text (document-text uri))
          (empty (make-json-object "isIncomplete" t "items" (list))))
     (when text
-      (when-let ((items (fx-at-point uri text line col :completion)))
+      (when-let ((items (extension-at-point :completion uri text line col)))
         (return-from handle-completion items)))
     (if (not text)
         empty
@@ -242,7 +249,7 @@
          (col (json-get pos "character"))
          (text (document-text uri)))
     (when text
-      (when-let ((location (fx-at-point uri text line col :definition)))
+      (when-let ((location (extension-at-point :definition uri text line col)))
         (return-from handle-definition location))
       (let ((sym-name (symbol-at-position text line col)))
         (when sym-name
@@ -324,6 +331,8 @@
          (col (json-get pos "character"))
          (text (document-text uri)))
     (when text
+      (when-let ((refs (extension-at-point :references uri text line col)))
+        (return-from handle-references refs))
       (let ((sym-name (symbol-at-position text line col)))
         (when sym-name
           (lsp-log "References: ~a" sym-name)
@@ -724,7 +733,10 @@ documentation is available via hover."
                                                           "end" (make-json-object "line" 0 "character" 0))
                                                  "newText" (format nil "(defpackage :my-package~%  (:use :cl)~%  (:export))~%~%(in-package :my-package)~%~%")))))))
                 actions))))
-    (nreverse actions)))
+    (append (nreverse actions)
+            (when text
+              (extension-results 'sextant.ext:code-actions uri text range
+                                 (json-get params "context"))))))
 
 ;;; --- Semantic Tokens ---
 
@@ -1275,7 +1287,7 @@ Returns (start . end) character offsets, or NIL."
          (uri (json-get td "uri"))
          (text (json-get td "text")))
     (document-open uri text)
-    (fx-update uri text)
+    (extensions-update uri text)
     (index-buffer uri text)
     (schedule-diagnostics uri)))
 
@@ -1288,7 +1300,7 @@ Returns (start . end) character offsets, or NIL."
         (apply-incremental-change uri change))
       (let ((text (document-text uri)))
         (when text
-          (fx-update uri text)
+          (extensions-update uri text)
           (index-buffer uri text)))
       (schedule-diagnostics uri))))
 
@@ -1300,15 +1312,17 @@ Returns (start . end) character offsets, or NIL."
     (when (probe-file path)
       (index-file path))
     ;; Full diagnostic pass on save
+    (bt:with-lock-held (*diagnostics-lock*) (remhash uri *pending-diagnostics*))
     (run-diagnostics uri)))
 
 (defun handle-did-close (params)
   (let* ((td (json-get params "textDocument"))
          (uri (json-get td "uri")))
-    ;; Clear diagnostics for closed document
-    (publish-diagnostics uri nil)
-    (fx-update uri nil)
-    (document-close uri)))
+    (bt:with-lock-held (*diagnostics-lock*)
+      (remhash uri *pending-diagnostics*)
+      (document-close uri)
+      (publish-diagnostics uri nil))
+    (extensions-update uri nil)))
 
 ;;; ============================================================
 ;;; Snippet Completions for Common CL Macros

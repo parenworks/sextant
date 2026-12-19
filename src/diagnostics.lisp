@@ -16,7 +16,10 @@
   "Seconds to wait after last change before running diagnostics.")
 
 (defvar *diagnostics-timer* nil
-  "Timer for debounced diagnostics.")
+  "One worker so diagnostics for different documents cannot interrupt each other.")
+
+(defvar *pending-diagnostics* (make-hash-table :test 'equal))
+(defvar *diagnostics-run-lock* (bt:make-lock "diagnostics-run"))
 
 (defvar *diagnostics-lock* (bt:make-lock "diagnostics-lock")
   "Lock for diagnostics state.")
@@ -589,18 +592,21 @@ Removes sandbox package prefixes and SBCL manual references."
 
 ;;; --- Public interface ---
 
+(defvar *compile-diagnostics* t
+  "Whether to compile buffers for automatic diagnostics, independently of providers.")
+
 (defun compute-diagnostics (uri text)
   "Compute diagnostics for document at URI with content TEXT.
 Returns a list of LSP Diagnostic JSON objects."
   (lsp-log "Computing diagnostics for ~a (~d chars)" uri (length text))
   (let ((conditions (handler-case
-                        (compile-buffer-for-diagnostics text uri)
+                        (when *compile-diagnostics* (compile-buffer-for-diagnostics text uri))
                       (error (e)
                         (lsp-log "Diagnostics error: ~a" e)
                         nil))))
     (lsp-log "Found ~d diagnostics" (length conditions))
     (append (mapcar (lambda (cc) (captured-condition-to-diagnostic cc text)) conditions)
-            (fx-diagnostics uri text))))
+            (extension-results 'sextant.ext:diagnostics uri text))))
 
 (defun publish-diagnostics (uri diagnostics)
   "Send textDocument/publishDiagnostics notification to the client."
@@ -616,30 +622,47 @@ Returns a list of LSP Diagnostic JSON objects."
 
 (defun run-diagnostics (uri)
   "Compute and publish diagnostics for document URI."
-  (let ((text (document-text uri)))
-    (when text
-      (let ((diagnostics (compute-diagnostics uri text)))
-        (publish-diagnostics uri diagnostics)))))
+  (bt:with-lock-held (*diagnostics-run-lock*)
+    (let ((text (document-text uri)))
+      (when text
+        (let ((diagnostics (compute-diagnostics uri text)))
+          (bt:with-lock-held (*diagnostics-lock*)
+            (when (eq text (document-text uri))
+              (publish-diagnostics uri diagnostics))))))))
 
 ;;; --- Debounced diagnostics (avoid running on every keystroke) ---
 
+(defun stop-diagnostics ()
+  ;; Do not tear down extension state while a provider is still using it.
+  (let ((thread (bt:with-lock-held (*diagnostics-lock*)
+                  (clrhash *pending-diagnostics*)
+                  *diagnostics-timer*)))
+    (when thread (bt:join-thread thread))))
+
+(defun diagnostics-worker ()
+  ;; Cancel pending jobs by URI, never by killing a thread inside a callback.
+  (loop
+    (let ((next nil) (wait *diagnostics-debounce-time*))
+      (bt:with-lock-held (*diagnostics-lock*)
+        (when (zerop (hash-table-count *pending-diagnostics*))
+          (setf *diagnostics-timer* nil)
+          (return))
+        (loop with now = (get-internal-real-time)
+              for uri being the hash-keys of *pending-diagnostics* using (hash-value due)
+              when (<= due now) do (setf next uri) (return)
+              else do (minf wait (/ (- due now) internal-time-units-per-second)))
+        (when next (remhash next *pending-diagnostics*)))
+      (if next
+          (handler-case (run-diagnostics next)
+            (error (e) (lsp-log "Diagnostics thread error: ~a" e)))
+          (sleep wait)))))
+
 (defun schedule-diagnostics (uri)
-  "Schedule diagnostics for URI with debouncing.
-Cancels any pending run and waits before executing."
+  "Debounce diagnostics independently for each open document."
   (bt:with-lock-held (*diagnostics-lock*)
-    ;; Cancel existing timer
-    (when *diagnostics-timer*
-      (ignore-errors (bt:destroy-thread *diagnostics-timer*))
-      (setf *diagnostics-timer* nil))
-    ;; Schedule new run
-    (setf *diagnostics-timer*
-          (bt:make-thread
-           (lambda ()
-             (sleep *diagnostics-debounce-time*)
-             (handler-case
-                 (run-diagnostics uri)
-               (error (e)
-                 (lsp-log "Diagnostics thread error: ~a" e)))
-             (bt:with-lock-held (*diagnostics-lock*)
-               (setf *diagnostics-timer* nil)))
-           :name "sextant-diagnostics"))))
+    (setf (gethash uri *pending-diagnostics*)
+          (+ (get-internal-real-time)
+             (round (* *diagnostics-debounce-time* internal-time-units-per-second))))
+    (unless *diagnostics-timer*
+      (setf *diagnostics-timer*
+            (bt:make-thread #'diagnostics-worker :name "sextant-diagnostics")))))

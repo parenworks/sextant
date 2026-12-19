@@ -1,0 +1,122 @@
+#+title: Extending Sextant
+
+* Choose modules in the launcher
+
+One server process manages one workspace. The =sextant= system has no
+framework dependencies. Extensions depend on =sextant/extensions= and
+use the public =sextant.ext= package. Start a clean server with no flags,
+or pass =--module /absolute/path/system.asd= for each trusted system.
+The file name must match the primary ASDF system name. ASDF loads the
+system, not Quicklisp; install any extra dependencies beforehand.
+
+Loading a module runs its ASDF and Common Lisp code with your privileges.
+Use trusted installations, including their ASDF dependencies. Sextant
+does not search a workspace for plugins or load a system named by
+initialization options. A bad launch path or system fails startup with
+status 2 rather than serving a partially loaded configuration.
+
+The normal compiler diagnostics can execute compile-time code. For
+static checks without automatic buffer compilation, pass =--no-compile=.
+Use =--no-dap= to skip the debugger listener. These are not a sandbox:
+the existing evaluation and ASDF requests still require trusted clients.
+
+** Eglot
+
+Configure this instead of another =lisp-mode= entry. The example assumes
+the binary and trusted modules are in one local installation.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'eglot
+  (let ((root (expand-file-name "~/SourceCode/sextant/")))
+    (add-to-list 'eglot-server-programs
+                 `(lisp-mode .
+                   (,(expand-file-name "sextant" root)
+                    "--module" ,(expand-file-name "extensions/fluxion/sextant-fluxion.asd" root)
+                    "--module" ,(expand-file-name "extensions/kairos/sextant-kairos.asd" root)
+                    :initializationOptions (:sextantExtensions ["fluxion" "kairos"]))))))
+#+end_src
+
+The array is an ordered selection, not a list of files. Omit it for all
+registered providers or use =[]= for plain Common Lisp. Unknown names are
+logged and ignored. The first occurrence of each name wins. Configure
+different contacts per project, or supply a function for Eglot initialization
+options. Restart the workspace server after changing modules or selection.
+All folders sharing a process share its indexes and selection.
+
+Inspect the running server with =M-:= in an Eglot-managed buffer:
+
+#+begin_src emacs-lisp
+(jsonrpc-request (eglot-current-server) :sextant/extensions nil)
+#+end_src
+
+The result lists =available= and =active= names. =--list-extensions=
+prints registered names before LSP initialization and exits.
+
+* Write a module
+
+For example, place these two files in a trusted directory of your own.
+No changes to the server, editor, or a framework are necessary.
+
+** sextant-mission.asd
+
+#+begin_src lisp
+(asdf:defsystem "sextant-mission"
+  :depends-on ("sextant/extensions")
+  :components ((:file "mission")))
+#+end_src
+
+** mission.lisp
+
+#+begin_src lisp
+(defpackage :sextant-mission (:use :cl :sextant.ext))
+(in-package :sextant-mission)
+
+(defclass mission (extension) ())
+
+(defmethod at-point ((provider mission) operation uri text line column)
+  (declare (ignore uri))
+  (when (and (eq operation :hover)
+             (string-equal "defmission" (symbol-at-position text line column)))
+    (make-json-object "contents" "Define a mission and its sequence of stages.")))
+
+(register-extension "mission" 'mission :api-version 1)
+#+end_src
+
+Run =sextant --module /absolute/path/sextant-mission.asd --list-extensions=.
+Use the same command without the listing flag from your editor. You can
+also load trusted systems into a development image before saving it;
+registration and activation use the same protocol.
+
+* Protocol version 1
+
+Register a class under a lowercase ASCII name starting with a letter,
+then letters, digits or hyphens. Re-registering the same class is a no-op.
+The server constructs a fresh instance with no arguments at initialize.
+Default methods do nothing. Keep mutable indexes on the instance.
+
+| Generic function (after provider) | Contract |
+|-----------------------------------+----------|
+| =start-extension root-uri= | Prepare workspace state; the URI can be NIL. |
+| =completion-triggers= | List of additional single-character strings. |
+| =update-document uri text= | Full snapshot after open or change. NIL on close. |
+| =at-point operation uri text line column= | First non-NIL LSP result wins, otherwise core lookup. |
+| =diagnostics uri text= | List of LSP diagnostics appended to compiler diagnostics. |
+| =code-actions uri text range context= | List of LSP code actions appended to core actions. |
+| =stop-extension= | Release all resources on shutdown or EOF, in reverse order. |
+
+Point operations are =:hover=, =:definition=, =:references= and =:completion=.
+Return the corresponding LSP result, not a JSON-RPC envelope. For example
+use a CompletionList for completion. Use =make-json-object=, =json-get= and
+=json-empty-array= for JSON (NIL encodes null). Positions are zero-based;
+=make-range= accepts a source string and half-open character offsets.
+=next-token= skips comments in conventional Lisp source without READ or
+EVAL. It does not implement arbitrary readtables or reader conditionals.
+
+Diagnostics may run concurrently with edits. Use the supplied snapshot
+and protect shared state. An edit in one document does not schedule new
+diagnostics for other documents. Keep callbacks short; there is no process
+isolation or timeout. A callback error is logged and yields no result from
+that provider. Use =lsp-log= for logging. Standard output is reserved for LSP.
+
+See [[file:../extensions/fluxion/fluxion.lisp][Fluxion]] for a cross-document index, [[file:../extensions/kairos/kairos.lisp][Kairos]] for query-local analysis,
+and [[file:../tests/modules.py][the stdio tests]] for an independently loaded provider.

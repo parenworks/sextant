@@ -66,9 +66,37 @@ cd sextant
 make
 #+end_src
 
-This produces a =sextant= executable (~16MB compressed).
+This produces a =sextant= executable (~16MB compressed). Use
+=make build OUTPUT=/absolute/path/to/sextant= to stage another copy.
+Run =make test= with Python 3 for the isolated LSP and provider tests.
 
-** Fluxion action routes
+** Optional language extensions
+
+The default executable provides Common Lisp support only. Repeat
+=--module= with absolute paths to trusted ASDF systems. Modules can
+live outside this repository. No rebuild is needed to add one.
+
+#+begin_src sh
+./sextant --module "$PWD/extensions/fluxion/sextant-fluxion.asd" \
+          --module "$PWD/extensions/kairos/sextant-kairos.asd" \
+          --list-extensions
+#+end_src
+
+Omit =--list-extensions= to serve LSP over stdio. The editor may select
+a subset by name in =initializationOptions.sextantExtensions=. See the
+[[file:docs/EXTENSIONS.org][extension guide]] for Eglot, trust boundaries, provider ordering,
+and an external ASDF example. Existing users of built-in Fluxion support
+must enable the Fluxion module after upgrading.
+
+*** Kairos query variables
+
+[[file:extensions/kairos/kairos.lisp][sextant-kairos]] recognizes literal =kairos:q=, =kairos:q-first= and
+=kairos:q-all= forms. In a simple query, jump from a projected variable
+to its pattern or input binding. A projected variable absent from both
+=:where= and =:in= gets a warning. Complex clauses and aggregates are
+skipped. This is not schema validation and does not open a database.
+
+*** Fluxion action routes
 
 Open the view and handler files in the same Sextant workspace. In literal
 =:data-on-click "/action/counter/add"= bindings, use definition lookup on
@@ -84,7 +112,6 @@ refresh warnings after changing a separate handler file. No Fluxion dependency
 is needed for route analysis. Normal compiler diagnostics still require the
 project packages to be loaded in the server image.
 
-Run =sbcl --non-interactive --eval '(push (truename "./") asdf:*central-registry*)' --eval '(ql:quickload :sextant)' --load test-fluxion.lisp=.
 See [[https://github.com/parenworks/Fluxion/tree/main/emacs][fluxion-mode]] for Emacs commands and an Eglot integration check.
 
 ** Emacs Setup (eglot)
@@ -188,14 +215,16 @@ reloading the window.
 sextant/
   sextant.asd            ; ASDF system definition
   Makefile               ; Build script
+  extensions/            ; Optional, independent ASDF systems
   src/
     package.lisp         ; Package definition
     json.lisp            ; Minimal JSON reader/writer (no deps)
     transport.lisp       ; LSP JSON-RPC over stdio
     document.lisp        ; Open file tracking, s-expression utilities
+    extensions.lisp      ; Provider API, registry and workspace lifecycle
     lisp-introspection.lisp  ; Query running SBCL for docs/completions/defs/refs
     diagnostics.lisp     ; Linting via compile-file + SBCL condition capture
-    handlers.lisp        ; LSP method dispatch (all 22 methods)
+    handlers.lisp        ; LSP method dispatch
     server.lisp          ; Main message loop
     main.lisp            ; Entry point
 #+end_src
