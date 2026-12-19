@@ -25,7 +25,7 @@
                        "save" (make-json-object "includeText" t))
    "hoverProvider" t
    "completionProvider" (make-json-object
-                         "triggerCharacters" (list "(" ":" "-")
+                         "triggerCharacters" (list "(" ":" "-" "/")
                          "resolveProvider" t)
    "definitionProvider" t
    "referencesProvider" t
@@ -181,6 +181,8 @@
          (col (json-get pos "character"))
          (text (document-text uri)))
     (when text
+      (when-let ((hover (fx-at-point uri text line col :hover)))
+        (return-from handle-hover hover))
       (let ((sym-name (symbol-at-position text line col)))
         (when sym-name
           (lsp-log "Hover: ~a at ~d:~d" sym-name line col)
@@ -202,6 +204,9 @@
          (col (json-get pos "character"))
          (text (document-text uri))
          (empty (make-json-object "isIncomplete" t "items" (list))))
+    (when text
+      (when-let ((items (fx-at-point uri text line col :completion)))
+        (return-from handle-completion items)))
     (if (not text)
         empty
         (let ((prefix (symbol-at-position text line col)))
@@ -237,6 +242,8 @@
          (col (json-get pos "character"))
          (text (document-text uri)))
     (when text
+      (when-let ((location (fx-at-point uri text line col :definition)))
+        (return-from handle-definition location))
       (let ((sym-name (symbol-at-position text line col)))
         (when sym-name
           (lsp-log "Definition: ~a" sym-name)
@@ -1268,6 +1275,7 @@ Returns (start . end) character offsets, or NIL."
          (uri (json-get td "uri"))
          (text (json-get td "text")))
     (document-open uri text)
+    (fx-update uri text)
     (index-buffer uri text)
     (schedule-diagnostics uri)))
 
@@ -1280,6 +1288,7 @@ Returns (start . end) character offsets, or NIL."
         (apply-incremental-change uri change))
       (let ((text (document-text uri)))
         (when text
+          (fx-update uri text)
           (index-buffer uri text)))
       (schedule-diagnostics uri))))
 
@@ -1298,6 +1307,7 @@ Returns (start . end) character offsets, or NIL."
          (uri (json-get td "uri")))
     ;; Clear diagnostics for closed document
     (publish-diagnostics uri nil)
+    (fx-update uri nil)
     (document-close uri)))
 
 ;;; ============================================================

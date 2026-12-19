@@ -16,6 +16,7 @@
                  (:file "transport")
                  (:file "document")
                  (:file "source-index")
+                 (:file "fluxion")
                  (:file "lisp-introspection")
                  (:file "diagnostics")
                  (:file "handlers")

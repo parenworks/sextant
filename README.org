@@ -68,6 +68,25 @@ make
 
 This produces a =sextant= executable (~16MB compressed).
 
+** Fluxion action routes
+
+Open the view and handler files in the same Sextant workspace. In literal
+=:data-on-click "/action/counter/add"= bindings, use definition lookup on
+=add= to visit =defaction=, hover to see the handler, or complete after
+=/action/counter/=. Other literal =:data-on-*= bindings work the same way.
+Sextant recognizes conventional class names, literal =defcomponent= IDs
+and =defclass= default IDs. It scans source, not the running application.
+
+An unresolved action on a component with known handlers produces a Flymake
+warning via LSP. This is advisory: only open documents are checked, and
+dynamic IDs or generated routes are not resolved. Edit or save the view to
+refresh warnings after changing a separate handler file. No Fluxion dependency
+is needed for route analysis. Normal compiler diagnostics still require the
+project packages to be loaded in the server image.
+
+Run =sbcl --non-interactive --eval '(push (truename "./") asdf:*central-registry*)' --eval '(ql:quickload :sextant)' --load test-fluxion.lisp=.
+See [[https://github.com/parenworks/Fluxion/tree/main/emacs][fluxion-mode]] for Emacs commands and an Eglot integration check.
+
 ** Emacs Setup (eglot)
 
 #+begin_src emacs-lisp

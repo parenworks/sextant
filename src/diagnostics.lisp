@@ -599,8 +599,8 @@ Returns a list of LSP Diagnostic JSON objects."
                         (lsp-log "Diagnostics error: ~a" e)
                         nil))))
     (lsp-log "Found ~d diagnostics" (length conditions))
-    (mapcar (lambda (cc) (captured-condition-to-diagnostic cc text))
-            conditions)))
+    (append (mapcar (lambda (cc) (captured-condition-to-diagnostic cc text)) conditions)
+            (fx-diagnostics uri text))))
 
 (defun publish-diagnostics (uri diagnostics)
   "Send textDocument/publishDiagnostics notification to the client."

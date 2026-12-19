@@ -1,0 +1,32 @@
+;;; Run after loading :sextant. No application packages are required.
+(in-package :sextant)
+
+(let ((*fx-documents* (make-hash-table :test 'equal))
+      (handler "file:///handlers.lisp")
+      (page "file:///page.lisp")
+      (declarations
+        "; (defaction panel :fake (c))
+#| \" #| (defaction panel :hidden (c)) |# |#
+(fx:defcomponent panel :id \"account\")
+(fluxion:defaction panel :save (self params) nil)")
+      (form "(:button :data-on-click \"/action/account/save\")"))
+  (fx-update handler declarations)
+  (fx-update page form)
+  (let* ((point (search "save" form))
+         (location (fx-at-point page form 0 point :definition))
+         (start (json-get (json-get location "range") "start"))
+         (completion (fx-at-point page form 0 point :completion)))
+    (assert (equal handler (json-get location "uri")))
+    (assert (= 3 (json-get start "line")))
+    (assert (= 1 (length (json-get completion "items"))))
+    (assert (search ":save" (json-get (fx-at-point page form 0 point :hover) "contents")))
+    (assert (null (fx-diagnostics page form)))
+    (fx-update handler "(defcomponent panel :id \"account\") (defaction panel :edit (c))")
+    (assert (null (fx-at-point page form 0 point :definition)))
+    (assert (equal "unresolved-action" (json-get (first (fx-diagnostics page form)) "code")))
+    (assert (null (fx-diagnostics page "; :data-on-click \"/action/account/save\"")))
+    (assert (null (fx-diagnostics page "(:button :data-on-click \"/action/unknown/save\")")))
+    (fx-update handler nil)
+    (assert (null (fx-diagnostics page form)))))
+
+(format t "PASS Fluxion cross-document navigation, completion, hover and diagnostics~%")
