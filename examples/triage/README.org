@@ -1,0 +1,76 @@
+#+title: Project Triage: diagnose a bad import with Sextant
+
+This is a small Fluxion component, not a web server. It passes a simulated
+import to a real =:rescore= action, updates a reactive score cell and renders
+HTML in the terminal. It does not access GitHub, a database or Mnemosyne.
+
+Run from the Sextant repository root. You need SBCL with Quicklisp loaded,
+Fluxion's =fluxion/core= and =fluxion/lattice= systems visible to ASDF, and
+Python 3 for the automated exercise.
+
+#+begin_src sh
+make test-triage
+#+end_src
+
+This builds a temporary Sextant executable. It makes three intentionally
+broken edits *in LSP buffers*, checks the actual diagnostics and restores
+each buffer. It also attaches to two separate SBCL runs to verify both
+restarts. It never overwrites the installed executable or the example.
+
+* 1. Break the source
+
+Try these one at a time, undoing each edit before continuing:
+
+| File | Change | Expected diagnostic |
+|------+--------+---------------------|
+| [[file:score.lisp][score.lisp]] | Replace =(count :open states)= with =(length :open states)= | =wrong-argument-count= on LENGTH |
+| [[file:score.lisp][score.lisp]] | Remove the last closing parenthesis after =:critical= | =unbalanced-parens= at EOF |
+| [[file:board.lisp][board.lisp]] | Change the button route from =/action/triage/rescore= to =/action/triage/resocre= | =unresolved-action=; apply the =:rescore= quick fix |
+
+Use normal compiler diagnostics for the first two. For the third, start
+the LSP with =--no-compile --module /absolute/path/to/extensions/fluxion/sextant-fluxion.asd=.
+The provider can check routes without loading Fluxion or Spinneret into
+the LSP image. The automated exercise uses these two configurations.
+
+* 2. Run the good data
+
+#+begin_src sh
+sbcl --noinform --non-interactive --load examples/triage/run.lisp
+#+end_src
+
+Three of the four issues are open. The first import is HIGH (3 * 2 = 6);
+the second is CRITICAL (3 * 4 = 12).
+
+* 3. Debug the same code with bad data
+
+Use a current Sextant build for your editor (see [[file:../../docs/DEBUGGING.org][client setup]]).
+Run the application separately; do not use a file launch for this example:
+
+#+begin_src sh
+sbcl --noinform --non-interactive --load examples/triage/run.lisp --end-toplevel-options --debug
+#+end_src
+
+1. Wait for the first score of 6 and the private socket path. Attach with
+   =M-x sextant-debug-attach=, =:SextantAttach PATH= or your DAP client's
+   socket configuration. Enable the Lisp errors exception filter.
+2. In the debugger REPL, enter =:trace triage::priority-weight=. Wait for
+   confirmation, then press Return in the *application terminal*.
+3. The importer now sends =:urgent=. At =(* issues weight)= in =RESCORE=,
+   look for =ISSUES: 3=, =LABEL: :URGENT= and =WEIGHT: NIL=. Expand
+   =BOARD -> SCORE-CELL% -> Cached value= to see that 6 has not been
+   overwritten. The Condition scope expects NUMBER.
+4. Enter =:trace=. The lookup returned NIL for :URGENT. Evaluate
+   =(* issues (priority-weight :critical))= in this frame to preview 12
+   without changing the board.
+5. Enter =:restarts= and use =:restart N= with the displayed index for
+   =USE-NORMAL-PRIORITY= (renders 3) or =KEEP-PREVIOUS-SCORE= (retains 6).
+   Ordinary Continue does not repair the bad input. The process exits
+   after rendering; start it again for a second attempt.
+
+* 4. Fix the cause
+
+Suppose the import specification says URGENT is a synonym for CRITICAL.
+Change =(:critical 4)= to =((:critical :urgent) 4)= in =priority-weight=,
+then rerun step 3. The second score should be 12 with no exception.
+Undo that change before running the regression exercise again: the test
+deliberately expects the original missing mapping.

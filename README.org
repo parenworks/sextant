@@ -98,6 +98,10 @@ adapter command =sextant --dap=. Select =FIXTURE-FAILURE=. Expand
 scope, and evaluate =(+ issues 1)= in the debug console. The result is 13.
 Type =:restarts= to see the application's available recovery operations.
 
+For a small Fluxion application, run =make test-triage= or follow the
+[[file:examples/triage/README.org][Project Triage walkthrough]]. It compares editing mistakes with a bad
+import, traces the missing weight, and exercises two different recoveries.
+
 See [[file:docs/DEBUGGING.org][debugging and tracing]] for Emacs/Dape, Neovim/nvim-dap, Vim/Vimspector,
 VS Code, attaching to an existing image, safety, and the protocol reference.
 The LSP process no longer opens TCP port 6009 by default. For the old

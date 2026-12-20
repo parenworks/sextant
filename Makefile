@@ -1,4 +1,4 @@
-.PHONY: build clean test test-emacs
+.PHONY: build clean test test-emacs test-triage
 OUTPUT ?= sextant
 
 build:
@@ -20,6 +20,12 @@ test:
 		--eval '(dolist (dir (uiop:subdirectories "extensions/")) (push (truename dir) asdf:*central-registry*))' \
 		--eval '(ql:quickload :sextant)' \
 		--load tests/providers.lisp --load extensions/fluxion/test.lisp
+
+test-triage:
+	@set -eu; dir=$$(mktemp -d); \
+	  trap 'rm -f "$$dir/sextant"; rmdir "$$dir"' EXIT; \
+	  $(MAKE) build OUTPUT="$$dir/sextant"; \
+	  timeout 90 python3 -Bu tests/triage.py "$$dir/sextant"
 
 test-emacs:
 	SEXTANT="$(abspath $(OUTPUT))" emacs -Q --batch -L emacs -l sextant-tests.el \
