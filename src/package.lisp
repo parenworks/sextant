@@ -29,4 +29,4 @@
 (defpackage :sextant.runtime
   (:use :cl)
   (:export #:start #:stop #:with-debugging #:pause #:attached-p
-           #:inspect-fields #:register-inspector))
+           #:inspect-fields #:register-inspector #:register-binding-form))

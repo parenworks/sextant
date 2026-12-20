@@ -66,6 +66,23 @@ def examine(dap):
     assert values["ISSUES"]["value"] == "12" and values["WEIGHT"]["value"] == "NIL", values
     assert variables(dap, scopes[1]["variablesReference"])["Datum"]["value"] == "NIL"
     project = values["PROJECT"]["variablesReference"]
+    trace = dap.dap("sextant/inspectionTrace", frameId=fid)
+    assert trace["threadId"] == tid and trace["conditionReference"] == scopes[1]["variablesReference"]
+    assert trace["events"] == [] and "NUMBER" in trace["condition"]
+    assert any(r["name"] == "USE-WEIGHT" for r in trace["restarts"])
+    top, method, caller = trace["frames"][:3]
+    assert top["id"] == fid and "FIXTURE-SCORE" in method["name"] and caller["name"] == "FIXTURE-RUN"
+    assert all("SB-IMPL" not in f["name"] for f in trace["frames"])
+    assert len(trace["frames"]) <= 12 and trace["hiddenFrames"] > 0
+    for entry in (top, method):
+        bindings = {b["name"]: b for b in entry["bindings"]}
+        assert bindings["PROJECT"]["variablesReference"] == project
+        assert bindings["WEIGHT"]["matchesDatum"] and "matchesDatum" not in bindings["PROJECT"]
+        for name in ("PROJECT", "WEIGHT"):
+            pos = bindings[name]["bindingRange"]["start"]
+            assert TEXT.splitlines()[pos["line"]][pos["character"]:].startswith(name.lower())
+    assert dap.dap("evaluate", frameId=method["id"], expression="project",
+                   context="hover")["variablesReference"] == project
     fields = variables(dap, project)
     assert fields["NAME"]["value"] == '"Project"', fields
     ref = fields["ITEMS"]["variablesReference"]
@@ -85,6 +102,7 @@ def recover(dap, fid):
     dap.dap("sextant/invokeRestart", frameId=fid, index=restart["index"], arguments=[3])
     dap.event("continued")
     dap.dap("scopes", frameId=fid, fails=True)
+    dap.dap("sextant/inspectionTrace", frameId=fid, fails=True)
 
 
 def test_forms():
@@ -142,11 +160,14 @@ def test_shared():
         dap.dap("evaluate", context="repl", expression="(fixture-run 73)")
         second, other, handle, other_index = examine(dap)
         assert second != tid and other != fid and other_index == "73"
+        dap.dap("sextant/inspectionTrace", frameId=fid, threadId=second, fails=True)
+        dap.dap("sextant/inspectionTrace", frameId=ref, fails=True)
         recover(dap, fid)
         dap.event("terminated")
         assert any("Recovered: 36" in e["body"]["output"] for e in dap.events if e["event"] == "output")
         dap.dap("variables", variablesReference=ref, fails=True)
         assert "NAME" in variables(dap, handle)
+        assert dap.dap("sextant/inspectionTrace", threadId=second)["frames"][0]["id"] == other
         recover(dap, other)
         dap.dap("disconnect")
         lsp.lsp("shutdown")
@@ -175,6 +196,42 @@ def test_breakpoints():
         assert dap.event("output")["output"].strip() == "43"
         dap.dap("disconnect")
     print("PASS verified and missing function breakpoints, entry arguments and original return value")
+
+
+def test_condition_inspection():
+    with process("--dap") as dap:
+        start(dap, launch=False)
+        for form in ["(defclass triage-issue () ((urgency)))",
+                     "(defmethod grade-issue ((issue triage-issue)) "
+                     "(declare (optimize (debug 3) (speed 0))) (slot-value issue 'urgency))"]:
+            dap.dap("evaluate", context="repl", expression=form)
+            dap.event("output")
+
+        for form, field, value in [("(grade-issue (make-instance 'triage-issue))", "Slot", "URGENCY"),
+                                   ("(/ 3 0)", "Operation", "/"),
+                                   ("(symbol-value 'missing-test-var)", "Variable", "MISSING-TEST-VAR"),
+                                   ("(symbol-function 'missing-test-fn)", "Function", "MISSING-TEST-FN")]:
+            dap.dap("evaluate", context="repl", expression=form)
+            tid = dap.event("stopped")["threadId"]
+            result = dap.dap("sextant/inspectionTrace", threadId=tid)
+            top = result["frames"][0]
+            assert top["name"] not in ("CAPTURE-FRAMES", "DAP-STOP")
+            ref = result["conditionReference"]
+            fields = variables(dap, ref)
+            assert fields[field]["value"] == value, fields
+            if field == "Slot":
+                assert "GRADE-ISSUE" in top["name"]
+                issue = next(v for v in top["bindings"] if v["name"] == "ISSUE")
+                assert issue["variablesReference"] == fields["Instance"]["variablesReference"] > 0
+            if field == "Operation":
+                operands = variables(dap, fields["Operands"]["variablesReference"])
+                assert operands["CAR"]["value"] == "3"
+            dap.dap("continue", threadId=tid)
+            dap.event("continued")
+            dap.event("output")
+            dap.dap("variables", variablesReference=ref, fails=True)
+        dap.dap("disconnect")
+    print("PASS live condition fields, CLOS instance identity and expiry")
 
 
 def test_stepping():
@@ -259,5 +316,6 @@ if __name__ == "__main__":
         peer.dap("disconnect")
     print("PASS standalone DAP, resume and handle expiry")
     test_breakpoints()
+    test_condition_inspection()
     test_stepping()
     test_runtime()

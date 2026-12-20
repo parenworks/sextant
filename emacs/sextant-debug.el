@@ -9,6 +9,7 @@
 ;;; Code:
 (require 'dape)
 (require 'sextant)
+(require 'sextant-trace)
 
 (defvar sextant-debug--overlays nil)
 (defvar sextant-debug--generation 0)
@@ -16,7 +17,8 @@
 (defun sextant-debug--clear (&rest _)
   (cl-incf sextant-debug--generation)
   (mapc #'delete-overlay sextant-debug--overlays)
-  (setq sextant-debug--overlays nil))
+  (setq sextant-debug--overlays nil)
+  (sextant-trace--clear))
 
 (defun sextant-debug--show (values)
   (save-excursion
@@ -37,9 +39,11 @@
   (when-let* ((file buffer-file-name)
               (conn (dape--live-connection 'stopped t))
               ((equal "sextant" (plist-get (dape--config conn) :type)))
-              (frame (dape--current-stack-frame conn))
+             (frame (dape--current-stack-frame conn))
               (path (plist-get (plist-get frame :source) :path))
               ((file-equal-p file path)))
+    (when sextant-trace-auto-show
+      (sextant-trace--request conn frame t))
     (let ((buffer (current-buffer))
           (generation sextant-debug--generation)
           (tick (buffer-chars-modified-tick)))

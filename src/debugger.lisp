@@ -48,6 +48,18 @@
 (defun sextant.runtime:attached-p ()
   (and *debug-client* *dap-debugger-active* (debug-client-configured *debug-client*)))
 
+(defun frame-function-name (frame)
+  (let ((name (live-frame-name frame)))
+    (cond ((symbolp name) name)
+          ((and (consp name) (member (first name) '(sb-pcl::fast-method sb-pcl::slow-method)))
+           (let ((gf (second name))) (if (consp gf) (second gf) gf))))))
+
+(defun application-frame-p (frame)
+  (let* ((name (frame-function-name frame))
+         (package (and (symbolp name) name (symbol-package name))))
+    (and package (not (member package (list (find-package :cl) (find-package :sextant))))
+         (not (starts-with-subseq "SB-" (package-name package))))))
+
 (defun capture-frames (&optional stepping)
   (let (frames)
     (sb-debug:map-backtrace
@@ -59,14 +71,12 @@
     ;; capture routine or the condition signalling machinery.
     (let ((ordered (nreverse frames)))
       (or (when stepping ordered)
-          (member-if (lambda (frame)
-                       (let ((name (live-frame-name frame)))
-                         (and (symbolp name) name
-                              (not (member (symbol-package name)
-                                           (list (find-package :sextant) (find-package :cl)
-                                                 (find-package :sb-kernel) (find-package :sb-impl)
-                                                 (find-package :sb-int)))))))
-                     ordered)
+          (member-if #'application-frame-p ordered)
+          ;; A REPL expression may have only primitive and evaluator frames.
+          ;; Start at the operation, not the debugger's own CAPTURE-FRAMES.
+          (rest (member 'error ordered :key #'live-frame-name))
+          (rest (member 'sb-kernel::%signal ordered :key #'live-frame-name))
+          (rest (member 'dap-stop ordered :key #'live-frame-name))
           ordered))))
 
 (defun forget-stop (stop)

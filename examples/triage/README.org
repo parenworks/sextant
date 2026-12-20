@@ -59,7 +59,11 @@ sbcl --noinform --non-interactive --load examples/triage/run.lisp --end-toplevel
    look for =ISSUES: 3=, =LABEL: :URGENT= and =WEIGHT: NIL=. Expand
    =BOARD -> SCORE-CELL% -> Cached value= to see that 6 has not been
    overwritten. The Condition scope expects NUMBER.
-4. Enter =:trace=. The lookup returned NIL for :URGENT. Evaluate
+4. In Emacs or Neovim the Live Trace Inspector shows the two callers
+   (=HANDLE-ACTION= and =IMPORT-PROJECT=) below =RESCORE=. Press Enter on
+   a heading to select that frame, or on the board to drill into its cell.
+   The recorded calls show that the lookup returned NIL for :URGENT.
+   You can also enter =:trace= in the console. Select =RESCORE= and evaluate
    =(* issues (priority-weight :critical))= in this frame to preview 12
    without changing the board.
 5. Enter =:restarts= and use =:restart N= with the displayed index for

@@ -176,6 +176,7 @@
       ((equal cmd "stackTrace") (stack-trace stop args))
       ((equal cmd "scopes") (frame-scopes stop id))
       ((equal cmd "variables") (variables-page stop args))
+      ((equal cmd "sextant/inspectionTrace") (inspection-trace stop args))
       ((equal cmd "sextant/inlineValues")
        (make-json-object "values"
                          (or (inline-values stop id (json-get args "path") (json-get args "text")

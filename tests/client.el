@@ -30,5 +30,23 @@
                     (lambda (body err) (setq result (or err (plist-get body :result)))))
       (sextant-test-wait (lambda () result))
       (should (equal result "19"))
+      (sextant-test-wait (lambda () (get-buffer sextant-trace--buffer)))
+      (with-current-buffer sextant-trace--buffer
+        (should (string-match-p "FIXTURE-RUN" (buffer-string)))
+        (should (string-match-p "USE-WEIGHT" (buffer-string)))
+        (goto-char (point-min))
+        (search-forward "PROJECT =")
+        (push-button))
+      (sextant-test-wait (lambda ()
+                           (with-current-buffer sextant-trace--buffer
+                             (string-match-p "NAME = \"Project\"" (buffer-string)))))
+      (with-current-buffer sextant-trace--buffer
+        (goto-char (point-min))
+        (search-forward "FIXTURE-SCORE")
+        (push-button))
+      (sextant-test-wait (lambda ()
+                           (string-match-p "FIXTURE-SCORE"
+                                           (plist-get (dape--current-stack-frame conn) :name))))
       (dape-continue conn)
-      (sextant-test-wait (lambda () (not sextant-debug--overlays))))))
+      (sextant-test-wait (lambda () (and (not sextant-debug--overlays)
+                                        (not (get-buffer sextant-trace--buffer))))))))

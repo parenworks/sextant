@@ -78,6 +78,18 @@ def check_import(restart, expected):
                 assert frame["name"] == "RESCORE" and frame["source"]["path"] == str(source), frame
                 assert "(* issues weight)" in source.read_text().splitlines()[frame["line"] - 1], frame
                 fid = frame["id"]
+                trace = dap.dap("sextant/inspectionTrace", frameId=fid)
+                top, action, caller = trace["frames"][:3]
+                assert top["expression"] == "(* issues weight)" and top["id"] == fid, top
+                assert "HANDLE-ACTION" in action["name"] and action["expression"].startswith("(rescore "), action
+                assert caller["name"] == "IMPORT-PROJECT" and caller["expression"].startswith("(fx:handle-action "), caller
+                assert [e["values"] for e in trace["events"]] == [[":URGENT"], ["NIL"]]
+                for entry, names in [(action, {"BOARD", "PARAMS"}), (caller, {"BOARD", "LABEL"})]:
+                    mapped = {v["name"] for v in entry["bindings"] if "bindingRange" in v}
+                    assert names <= mapped, entry
+                    labels = dap.dap("sextant/inlineValues", frameId=entry["id"],
+                                     path=str(source), text=source.read_text())["values"]
+                    assert names <= {v["text"].split()[0] for v in labels}, labels
                 fields = dap.dap("scopes", frameId=fid)["scopes"]
                 locals_ = variables(dap, fields[0]["variablesReference"])
                 assert locals_["LABEL"]["value"] == ":URGENT" and locals_["ISSUES"]["value"] == "3"

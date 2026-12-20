@@ -98,6 +98,12 @@ adapter command =sextant --dap=. Select =FIXTURE-FAILURE=. Expand
 scope, and evaluate =(+ issues 1)= in the debug console. The result is 13.
 Type =:restarts= to see the application's available recovery operations.
 
+In Emacs/Dape and Neovim/nvim-dap, the [[file:docs/DEBUGGING.org::*Live Trace Inspector][Live Trace Inspector]] shows
+the failing expression and its callers together. Press Enter on a frame
+to select it, or on a value to inspect it without leaving the trace.
+Live frames need no tracing setup. Completed calls appear separately,
+only if you enabled recording before the failure.
+
 For a small Fluxion application, run =make test-triage= or follow the
 [[file:examples/triage/README.org][Project Triage walkthrough]]. It compares editing mistakes with a bad
 import, traces the missing weight, and exercises two different recoveries.

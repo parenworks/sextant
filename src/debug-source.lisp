@@ -17,21 +17,25 @@
          (nodes (sextant.source:nodes fragment))
          (root (first nodes)))
     (when (and root (sextant.source:form-p root) (sextant.source:closed-p root))
-      (let ((form (loop for node in nodes
-                        for start = (sextant.source:start node)
-                        while (< start (sextant.source:end root))
-                        do (cond
-                             ((sextant.source:children node)
-                              (when (zerop number)
-                                (unless (find-if (lambda (ch) (find ch "`#,|\\"))
-                                                 fragment :end start)
-                                  (return node)))
-                              (decf number))
-                             ((and (sextant.source:word node) (not (sextant.source:literal node)))
-                              ;; A quoted symbol adds an implicit (QUOTE ...) form.
-                              (when (char= #\' (char (sextant.source:word node) 0))
-                                (decf number)))))))
-        (values root form)))))
+      (values root
+              (loop with cursor = 0
+                    for node in nodes
+                    for start = (sextant.source:start node)
+                    while (< start (sextant.source:end root))
+                    when (>= start cursor) do
+                      (let ((vectorp (and (sextant.source:form-p node) (plusp start)
+                                          (char= #\# (char fragment (1- start))))))
+                        ;; SBCL does not descend into literal vectors, even nested lists.
+                        (when (find-if (lambda (ch) (find ch "`#,|\\"))
+                                       fragment :start cursor :end (if vectorp (1- start) start))
+                          (return nil))
+                        (setf cursor (if vectorp (sextant.source:end node) start))
+                        (cond (vectorp nil)
+                              ((sextant.source:children node)
+                               (when (zerop number) (return node))
+                               (decf number))
+                              ((and (sextant.source:word node) (char= #\' (char fragment start)))
+                               (decf number)))))))))
 
 (defun resolve-site (stop frame)
   (unless (live-frame-raw frame)
@@ -92,6 +96,33 @@
 
 (in-package :sextant.source)
 
+(defvar *binding-forms* (make-hash-table :test 'equal))
+
+(defun sextant.runtime:register-binding-form (operator index)
+  "Identify a trusted macro's lambda list by its zero-based position in the form."
+  (check-type index (integer 1 *))
+  (setf (gethash (string-downcase operator) *binding-forms*) index))
+
+(defun parameter-bindings (params)
+  (loop with mode = nil
+        for param in (children params)
+        for name = (word param)
+        for spec = (if (form-p param) (argument param 0) param)
+        if (and name (char= #\& (char name 0))) do (setf mode name)
+        else append
+          (remove nil
+                  (list (if (and (equal mode "&key") spec (form-p spec))
+                            (argument spec 1) spec)
+                        (when (member mode '("&optional" "&key") :test #'equal)
+                          (argument param 2))))))
+
+(defun binding-list (node)
+  (let ((op (head node)))
+    (cond ((equal op "lambda") (argument node 1))
+          ((equal op "defun") (argument node 2))
+          ((equal op "defmethod") (find-if #'form-p (cddr (children node))))
+          ((gethash op *binding-forms*) (argument node (gethash op *binding-forms*))))))
+
 (defun visible-bindings (form)
   "Nearest first. Only map simple lexical bindings, never arbitrary equal tokens."
   (loop for node = form then (parent node) while node
@@ -105,12 +136,12 @@
                               (contains-offset-p binding (start form)))
                    unless (and (equal (head node) "let") (contains-offset-p group (start form)))
                      collect (if (form-p binding) (argument binding 0) binding))))
-          ((member (head node) '("defun" "lambda") :test #'equal)
-           (let ((params (argument node (if (equal (head node) "lambda") 1 2))))
-             (when params
-               (loop for param in (children params)
-                     until (or (form-p param) (char= #\& (char (word param) 0)))
-                     collect param)))))))
+          ((equal (head node) "multiple-value-bind")
+           (when (and group (argument node 2) (>= (start form) (end (argument node 2))))
+             (children group)))
+          (t (let ((params (binding-list node)))
+               (when (and params (>= (start form) (end params)))
+                 (parameter-bindings params)))))))
 
 (in-package :sextant)
 
@@ -131,29 +162,32 @@
         (and (before-p (json-get span "start") (json-get viewport "end"))
              (before-p (json-get viewport "start") (json-get span "end"))))))
 
+(defun binding-range (site bindings locals name)
+  (let ((binding (find name bindings :key #'sextant.source:word :test #'string-equal)))
+    (when (and binding (= 1 (count name locals :key #'car :test #'equal)))
+      (let ((offset (frame-site-offset site)))
+        (inline-range (frame-site-text site) (+ offset (sextant.source:start binding))
+                      (+ offset (sextant.source:end binding)))))))
+
+(defun matches-datum-p (stop value)
+  (let ((condition (suspension-condition stop)))
+    (and (typep condition 'type-error) (eql value (type-error-datum condition)))))
+
 (defun inline-values (stop id path text viewport)
-  (let* ((frame (get-live-frame stop id)) (site (site-for stop frame))
-         (condition (suspension-condition stop)))
+  (let* ((frame (get-live-frame stop id)) (site (site-for stop frame)))
     (when (and site (frame-site-form site) text path
                (equal (frame-site-path site) path)
                (string= text (frame-site-text site))
                (string= text (uiop:read-file-string path)))
       (let ((bindings (sextant.source::visible-bindings (frame-site-form site)))
-            (locals (frame-bindings frame))
-            (offset (frame-site-offset site)))
+            (locals (frame-bindings frame)))
         (loop for (name . value) in locals
-              for binding = (find name bindings :key #'sextant.source:word :test #'string-equal)
-              when (and binding (= 1 (count name locals :key #'car :test #'equal)))
-                append
-                  (let* ((range (inline-range text (+ offset (sextant.source:start binding))
-                                              (+ offset (sextant.source:end binding))))
-                         (match (and (typep condition 'type-error)
-                                     (eql value (type-error-datum condition)))))
-                    (when (in-viewport range viewport)
-                      (list (make-json-object
-                             "range" range "text"
-                             (format nil "~A = ~A~:[~; (matches error datum)~]"
-                                     name (value-preview value) match))))))))))
+              for range = (binding-range site bindings locals name)
+              when (and range (in-viewport range viewport))
+                collect (make-json-object
+                         "range" range "text"
+                         (format nil "~A = ~A~:[~; (matches error datum)~]"
+                                 name (value-preview value) (matches-datum-p stop value))))))))
 
 (defun handle-inline-values (params)
   (let* ((uri (json-get (json-get params "textDocument") "uri"))
@@ -164,3 +198,60 @@
                     (lambda (stop)
                       (inline-values stop id (uri-to-path uri) text (json-get params "range")))))
         (json-empty-array))))
+
+(defun inspection-expression (site)
+  (let* ((form (frame-site-form site))
+         (offset (frame-site-offset site))
+         (start (+ offset (sextant.source:start form)))
+         (end (+ offset (sextant.source:end form))))
+    (if (> (- end start) 200)
+        (concatenate 'string (subseq (frame-site-text site) start (+ start 197)) "...")
+        (subseq (frame-site-text site) start end))))
+
+(defun inspection-frame (stop frame)
+  (let* ((entry (stack-frame-entry stop frame))
+         (site (site-for stop frame))
+         (form (and site (frame-site-form site)))
+         (bindings (when form (sextant.source::visible-bindings form)))
+         (locals (ignore-errors (frame-bindings frame)))
+         (variables
+           (loop for (name . value) in locals repeat 32
+                 for range = (binding-range site bindings locals name)
+                 collect (let ((var (variable-entry stop name value)))
+                           (when range (push (cons "bindingRange" range) var))
+                           (when (matches-datum-p stop value) (push (cons "matchesDatum" t) var))
+                           var))))
+    (when form (push (cons "expression" (inspection-expression site)) entry))
+    (when (nthcdr 32 locals) (push (cons "moreBindings" t) entry))
+    (acons "bindings" (or variables (json-empty-array)) entry)))
+
+(defun inspection-trace (stop args)
+  "One owner-thread snapshot. Frame and object references remain live until resume."
+  (let* ((selected (json-get args "frameId"))
+         (thread (suspension-id stop))
+         (condition (suspension-condition stop))
+         (frames (suspension-frames stop))
+         (history (trace-events thread)))
+    (unless (or selected (json-get args "threadId")) (error "Select a frame or thread"))
+    (when selected (get-live-frame stop selected))
+    (when (and (json-get args "threadId") (not (eql thread (json-get args "threadId"))))
+      (error "Frame does not belong to this thread"))
+    (let* ((visible (loop for frame in frames
+                          when (or (eq frame (first frames)) (application-frame-p frame)
+                                   (eql selected (live-frame-id frame)))
+                            collect frame))
+           (page (subseq visible 0 (min 12 (length visible)))))
+      ;; Keep a deeper frame explicitly selected by the user in the bounded view.
+      (when (and selected (not (find selected page :key #'live-frame-id)))
+        (setf (first (last page)) (get-live-frame stop selected)))
+      (make-json-object
+       "threadId" thread
+       "condition" (when condition (condition-summary condition))
+       "conditionReference" (if condition (object-handle stop condition) 0)
+       "frames" (or (loop for frame in page collect (inspection-frame stop frame))
+                    (json-empty-array))
+       "hiddenFrames" (- (length frames) (length page))
+       "events" (or (last history 12) (json-empty-array))
+       "restarts" (or (loop for r in (suspension-restarts stop) for i from 0 repeat 16
+                            collect (make-json-object "index" i "name" (string (restart-name r))))
+                      (json-empty-array))))))

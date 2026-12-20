@@ -15,9 +15,14 @@
       (use-weight (value) :report "Supply a numeric weight."
         (format t "Recovered: ~D~%" (* issues value))))))
 
+(defmethod fixture-score ((project fixture-project) &key (weight 1))
+  (declare (optimize (debug 3) (speed 0)))
+  (fixture-failure project weight))
+
 (defun fixture-run (index)
+  (declare (optimize (debug 3) (speed 0)))
   (let ((table (make-hash-table)))
     (setf (gethash :self table) table)
-    (fixture-failure (make-instance 'fixture-project :items (vector index table)) nil)))
+    (fixture-score (make-instance 'fixture-project :items (vector index table)) :weight nil)))
 
 (fixture-run 42)

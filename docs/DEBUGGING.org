@@ -43,6 +43,35 @@ This can repeat effects. It is not time travel or process restart.
   Run and Debug with type =sextant=. Use =request: launch= with =program=
   or =request: attach= with =socket=. Enable =debug.inlineValues= for annotations.
 
+* Live Trace Inspector
+
+When Dape displays a Sextant exception's source, or nvim-dap loads its
+condition scope, the inspector opens without taking focus. It shows a
+single thread's suspended calls, innermost first. For example, with
+[[file:../examples/triage/README.org][Project Triage]] the same panel shows the failed multiplication in RESCORE,
+the HANDLE-ACTION method that called it, and the label in IMPORT-PROJECT.
+You do not need to trace functions ahead of time to see these live frames.
+
+- Emacs: =M-x sextant-debug-trace= focuses the panel. Use TAB to move to
+  the next button. Set =sextant-trace-auto-show= to nil for manual use.
+- Neovim: =:SextantTrace= focuses the panel. Set =live_trace = false= in
+  the plugin setup for manual use. The panel needs Neovim 0.10 or newer.
+- Press Enter on a frame heading to select it for source navigation and
+  evaluation. Press Enter on =[+]= to expand a value, or =[-]= to collapse.
+  Press =g= to fetch fresh values and =q= to close without resuming.
+- Expand Condition for a type error's datum and expected type, an unbound
+  slot and its instance, an unbound variable or undefined function name,
+  arithmetic operands and operation, or a file error's pathname.
+- Use the debugger REPL for restarts. A displayed index belongs to the
+  current stop, not to future invocations.
+
+The panel requests only the first 32 children per expansion. The normal
+stack and variables views remain available for deeper inspection. The
+source snippet is from the runtime's source snapshot, not unsaved editor
+text. Locals are snapshots of bindings at inspection time; referenced
+objects can still change on other threads. Resuming expires their handles.
+Recorded calls are opt-in text summaries, not expandable live frames.
+
 * Connect to a development image
 
 The =sextant/runtime= ASDF system does not start an LSP server, load Swank
@@ -129,7 +158,20 @@ and =count= (maximum 256 per response). Optimized-out values may be absent.
 | sextant/invokeRestart | frameId, index, arguments (optional JSON array) | resumes via the chosen Lisp restart |
 | sextant/setTrace | functions: array of loaded names, empty to clear | functions |
 | sextant/trace | optional threadId | events: seq, threadId, callId, parentId, kind, function, values |
+| sextant/inspectionTrace | frameId or threadId | threadId, condition, conditionReference, frames, hiddenFrames, events, restarts |
 | sextant/inlineValues | frameId, path, text, optional LSP range | values: LSP InlineValueText array |
+
+=sextant/inspectionTrace= runs on the suspended thread. Prefer a frame ID
+to pin the request to a specific suspension. The response includes up to
+12 frames (top, named application functions and methods, and the selected
+frame). Each is a DAP StackFrame plus an optional =expression= snippet (200
+characters maximum) and up to 32 DAP Variables in =bindings=. A binding
+may include a zero-based UTF-16 LSP =bindingRange= or =matchesDatum: true=.
+=moreBindings= indicates omitted locals. Use standard DAP =variables= to
+expand =conditionReference= or any positive =variablesReference=. The
+response also lists the last 12 recorded events for this thread and up
+to 16 restart names and indices. Use =sextant/trace= or =sextant/restarts=
+for the full available lists. No source forms are evaluated by this request.
 
 The standard LSP 3.17 =textDocument/inlineValue= is advertised when offered
 by the client and reads frames in the *same image*. The custom DAP request
@@ -138,7 +180,11 @@ source text to an unrelated debug adapter. The server checks path, disk
 contents, compiler timestamp and current text. It uses SBCL top-level
 offsets and subform numbers for ordinary forms, with conservative fallback
 for complex reader syntax. This is not a macro source map. Annotations cover
-simple required parameters and LET/LET* bindings, not every lexical construct.
+ordinary function and specialised method parameters, LET/LET* bindings
+and MULTIPLE-VALUE-BIND. Runtime extensions may identify a macro's lambda
+list with =sextant.runtime:register-binding-form= (operator spelling and
+zero-based position including the operator). The Fluxion runtime uses
+position 3 for =fx:defaction=. These are source conventions, not macroexpansion.
 An equal error datum marks a candidate, not necessarily the cause.
 
 LSP exposes =capabilities.experimental.sextant.version= 1. Additional
