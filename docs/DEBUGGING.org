@@ -70,7 +70,29 @@ stack and variables views remain available for deeper inspection. The
 source snippet is from the runtime's source snapshot, not unsaved editor
 text. Locals are snapshots of bindings at inspection time; referenced
 objects can still change on other threads. Resuming expires their handles.
-Recorded calls are opt-in text summaries, not expandable live frames.
+Recorded calls are opt-in summaries, not expandable live frames. The
+indentation shows nesting between traced functions, skipping untraced
+helpers. Press Enter on a recorded row to show or hide its start time,
+definition and selected argument/return snapshots. Press =^= for its
+recorded parent or =o= for the definition without selecting a different
+live frame. Source links refer to the definition when tracing began,
+not the call site or an archived copy. Re-enable tracing after a redefinition.
+
+** Reading value links
+
+An annotation such as =[same object: BOARD in frame 8]= means the inspector
+verified object identity, not just identical previews. The object may have
+changed since the snapshot. A label such as =[possible: #1 return[0]]=
+means a scalar (number, character or symbol, including NIL) compared EQL.
+It is a candidate, not proof of where a binding was assigned. Two strings
+with identical contents but different identities do not get linked.
+
+The inspector considers live callers and recorded observations on the same
+thread, keeping a recent link per role (binding, argument, return). It does
+not establish assignment direction, track arbitrary copies or cross async
+boundaries. An unrelated earlier request on the same thread can match.
+Historical comparisons use weak references, skipped for stack-allocated
+objects. Collection can remove a link without removing the text preview.
 
 * Connect to a development image
 
@@ -133,6 +155,54 @@ Wrapping global function definitions affects other threads, can perturb
 timing, and misses inline and local calls. =:untrace= clears the history.
 Trace IDs show nesting, not proof of data provenance.
 
+** Selective capture
+
+#+begin_example
+:trace --arguments=0,2 --returns=0 my-app::score my-app::lookup
+:trace --returns=1 my-app::lookup
+:trace --arguments= my-app::lookup
+#+end_example
+
+Indices are zero-based raw argument or multiple-value positions, 0 to 11.
+Specifying either option switches to an allowlist for all named functions:
+the omitted side captures nothing. The last example records only call
+structure, source and timing. Without options, the original first-12
+preview behavior is unchanged. The selection does not hide live locals,
+source snippets, conditions or application output. Use only trusted,
+non-sensitive inputs. No snapshot is an object handle.
+
+* Offline Jory exercise
+
+Run =make test-jory= with SBCL, Quicklisp and the local Jory FETCH and C3PO
+IMAP codec contract 4 systems. Tested at Jory =6aa5fee= and C3PO =40cca02=.
+Defaults relative to the Sextant checkout are =../lisp/jory/= and
+=../lisp/c3po/modules/imap/=. Set =JORY_DIR= and =C3PO_IMAP_DIR= to other
+trusted directories containing the corresponding ASDF files if needed.
+Only the core systems are loaded. The fixture uses its own verifier, temporary
+UID index, in-memory message and output callback. It never starts Jory's
+edge or reader. The only listener is the private Sextant debugger socket.
+
+For an interactive stop, run:
+
+#+begin_src sh
+sbcl --noinform --non-interactive --load examples/jory-offline.lisp --end-toplevel-options --debug
+#+end_src
+
+Attach to the printed socket after the synthetic EXAMINE. In the DAP console:
+
+#+begin_example
+:trace --arguments=0,2 --returns=0 jory::dispatch-command jory::handle-fetch jory::fetch-response jory::prepare-fetch jory::parse-mime jory::body-structure jory::prepare-literal jory::section-range jory::send-literal
+#+end_example
+
+Press Return in the application terminal. The incremental parser receives a
+fragmented UID FETCH. The message has two parts; the third is absent.
+Jory correctly emits =BODY[3] NIL=. The deliberate error is in Sextant's
+=CONSUME-SECTION= callback, which expects a vector. Inspect the selected
+session, compare the two SECTION-RANGE calls and open the PARSE-MIME
+definition. The message vector is shared; the NIL is only a possible
+match. Run =:restarts= and use =:restart N= for ACCEPT-ABSENT to complete
+the same FETCH. Omit =--debug= for a passing run without a debugger.
+
 * Protocol and limits (Sextant extensions v1)
 
 Prioritise standard DAP: =initialize=, =attach= or =launch=, breakpoint
@@ -156,9 +226,10 @@ and =count= (maximum 256 per response). Optimized-out values may be absent.
 |--------------------+-----------+--------|
 | sextant/restarts | frameId | restarts: array of index, name, description |
 | sextant/invokeRestart | frameId, index, arguments (optional JSON array) | resumes via the chosen Lisp restart |
-| sextant/setTrace | functions: array of loaded names, empty to clear | functions |
-| sextant/trace | optional threadId | events: seq, threadId, callId, parentId, kind, function, values |
-| sextant/inspectionTrace | frameId or threadId | threadId, condition, conditionReference, frames, hiddenFrames, events, restarts |
+| sextant/setTrace | functions: array of loaded names, empty to clear; optional capture | functions |
+| sextant/trace | optional threadId | events: seq, threadId, callId, parentId, kind, function, indices, values, timeUs |
+| sextant/traceTree | optional threadId | calls: preorder rows for all retained events |
+| sextant/inspectionTrace | frameId or threadId | threadId, condition, conditionReference, frames, hiddenFrames, events, calls, restarts |
 | sextant/inlineValues | frameId, path, text, optional LSP range | values: LSP InlineValueText array |
 
 =sextant/inspectionTrace= runs on the suspended thread. Prefer a frame ID
@@ -169,9 +240,23 @@ characters maximum) and up to 32 DAP Variables in =bindings=. A binding
 may include a zero-based UTF-16 LSP =bindingRange= or =matchesDatum: true=.
 =moreBindings= indicates omitted locals. Use standard DAP =variables= to
 expand =conditionReference= or any positive =variablesReference=. The
-response also lists the last 12 recorded events for this thread and up
-to 16 restart names and indices. Use =sextant/trace= or =sextant/restarts=
+response also lists the last 12 raw events, a tree built from the last
+48 events for this thread, and up to 16 restart names and indices.
+Use =sextant/trace=, =sextant/traceTree= or =sextant/restarts=
 for the full available lists. No source forms are evaluated by this request.
+
+For example, pass ={"functions":["triage::priority-weight"],"capture":{"arguments":[0],"returns":[0]}}=
+to =sextant/setTrace=. Provide at least one capture key; empty arrays omit
+all values on that side. Each tree row has =callId=, =parentId=, =depth=,
+=threadId=, =function=, =startUs= relative to trace activation, =status=
+(active, return or unwind), and =arguments= and =returns= arrays of
+={index,value}= items. Completed calls include inclusive =durationUs=
+(including tracing overhead and any suspension). An optional =definition=
+contains path and one-based line and column, independent of DAP client
+preferences. Missing entries or parents at a buffer boundary are marked
+=entryMissing= or =parentMissing=. Frame bindings and snapshots may have
+=matches= with =evidence= (sameObject or possible), =role= and either
+=frameId= and =name=, or =callId= and =index=.
 
 The standard LSP 3.17 =textDocument/inlineValue= is advertised when offered
 by the client and reads frames in the *same image*. The custom DAP request

@@ -252,6 +252,61 @@ def test_stepping():
     print("PASS SBCL step into, next, out and continue")
 
 
+def test_history(dap, paused):
+    names = ["history-run", "history-echo", "history-abort"]
+    dap.dap("sextant/setTrace", functions=names, capture={"arguments": [1], "returns": [1, 2]})
+    dap.dap("sextant/setTrace", functions=names, capture={"arguments": [12]}, fails=True)
+    dap.dap("evaluate", context="repl", expression='(history-run "omit-me" (copy-seq "abc"))')
+    tid = dap.event("stopped")["threadId"]
+    assert dap.dap("sextant/traceTree", threadId=paused)["calls"] == []
+    view = dap.dap("sextant/inspectionTrace", threadId=tid)
+    outer, echo, aborted = view["calls"]
+    assert [c["depth"] for c in view["calls"]] == [0, 1, 1]
+    assert outer["status"] == "active" and aborted["status"] == "unwind"
+    assert echo["parentId"] == aborted["parentId"] == outer["callId"]
+    assert echo["status"] == "return" and echo["startUs"] >= outer["startUs"]
+    assert echo["durationUs"] >= 0 and "durationUs" not in outer
+    loc = echo["definition"]
+    assert "(defun history-echo" in Path(loc["path"]).read_text().splitlines()[loc["line"] - 1]
+    assert "omit-me" not in str(view["calls"]) and "omit-me" not in str(view["events"])
+    assert [s["index"] for s in echo["returns"]] == [1, 2]
+    assert echo["arguments"][0]["matches"][0]["evidence"] == "sameObject"
+    assert echo["returns"][0]["value"] == echo["returns"][1]["value"] == '"abc"'
+    assert "matches" not in echo["returns"][1]  # identical printed strings, distinct objects
+    locals_ = {b["name"]: b for b in view["frames"][0]["bindings"]}
+    assert locals_["SAME"]["value"] == '"Zbc"'
+    for name, index in (("SAME", 1), ("COPY", 2)):
+        match, = [m for m in locals_[name]["matches"] if m["role"] == "return"]
+        assert (match["evidence"], match["callId"], match["index"]) == ("sameObject", echo["callId"], index)
+    dap.dap("continue", threadId=tid, singleThread=True)
+    dap.event("continued")
+    assert ":DONE" in dap.event("output")["output"]
+    calls = dap.dap("sextant/traceTree", threadId=tid)["calls"]
+    assert calls[0]["status"] == "return" and calls[0]["durationUs"] >= echo["durationUs"]
+    assert "variablesReference" not in str(calls)
+    # Drop the only strong reference in a different worker, then collect without
+    # clearing history. The preview must survive, but the application value must not.
+    dap.dap("evaluate", context="repl", expression="""
+        (defparameter *probe* (let ((data (make-string 1024 :initial-element #\\x)))
+                                (history-echo nil data)
+                                (sb-ext:make-weak-pointer data)))""")
+    assert "*PROBE*" in dap.event("output")["output"]
+    dap.dap("evaluate", context="repl",
+            expression="(progn (sb-ext:gc :full t) (sb-ext:weak-pointer-value *probe*))")
+    assert dap.event("output")["output"].strip() == "NIL"
+    expired = dap.dap("sextant/traceTree")["calls"][-1]
+    assert expired["arguments"][0]["value"].startswith('"xxx')
+    assert all("matches" not in item for item in expired["returns"])
+    dap.dap("evaluate", context="repl", expression=":trace --returns=0 history-depth")
+    dap.dap("evaluate", context="repl", expression="(history-depth 130)")
+    assert dap.event("output")["output"].strip() == "130"
+    calls = dap.dap("sextant/traceTree")["calls"]
+    assert len(calls) == 131 and calls[-1]["depth"] == 130
+    assert calls[0]["entryMissing"] and calls[0]["returns"][0]["value"] == "130"
+    assert all(not row["arguments"] for row in calls)
+    print("PASS selected snapshots, object identity vs copies, unwind, timing, source and ring rollover")
+
+
 def test_runtime():
     with subprocess.Popen(["sbcl", "--noinform", "--non-interactive", "--load", "tests/runtime.lisp"],
                           stdout=subprocess.PIPE, text=True) as application:
@@ -274,6 +329,7 @@ def test_runtime():
                     assert component["Component ID"]["value"] == '"demo"'
                 else:
                     assert payload["[0]"]["value"] == "17"
+                test_history(dap, tid)
                 dap.dap("sextant/setTrace", functions=["read-weight", "fixture-weight"])
                 dap.dap("evaluate", context="repl", expression="(read-weight 42)")
                 assert dap.event("output")["output"].strip() == "NIL"
@@ -288,6 +344,7 @@ def test_runtime():
                 assert len(history) == 256 and history[-1]["seq"] == 404
                 dap.dap("evaluate", context="repl", expression=":untrace")
                 assert not dap.dap("sextant/trace")["events"]
+                assert not dap.dap("sextant/traceTree")["calls"]
                 dap.dap("disconnect")
             assert application.stdout.readline().startswith("resumed ")
             assert application.wait(timeout=6) == 0 and not path.exists()

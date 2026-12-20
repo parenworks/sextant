@@ -1,10 +1,21 @@
 (in-package :sextant)
 
-;;; Store bounded text snapshots, never the caller's objects or physical frames.
+;;; Public records are text and numbers. Weak witnesses allow EQ comparisons
+;;; without keeping application graphs alive or exposing historical DAP handles.
+(defstruct trace-record event witnesses)
+
+(defun monotonic-us ()
+  ;; Linux SBCL normally uses CLOCK_MONOTONIC_COARSE for GET-INTERNAL-REAL-TIME.
+  #+linux
+  (multiple-value-bind (seconds nanos) (sb-unix:clock-gettime sb-unix:clock-monotonic)
+    (+ (* seconds 1000000) (floor nanos 1000)))
+  #-linux
+  (floor (* 1000000 (get-internal-real-time)) internal-time-units-per-second))
+
 (defstruct trace-log
   (lock (bt:make-lock "sextant-trace"))
   (events (make-array 256 :initial-element nil))
-  (cursor 0) (next-call 0) functions)
+  (origin (monotonic-us)) (cursor 0) (next-call 0) functions)
 
 (defvar *trace-log* nil)
 (defvar *parent-call* nil)
@@ -14,36 +25,64 @@
   (let ((s (handler-case (value-preview value) (error () "?"))))
     (subseq s 0 (min (length s) 160))))
 
-(defun record-trace (log symbol kind values &optional call)
+(defun trace-time-us (log)
+  (- (monotonic-us) (trace-log-origin log)))
+
+(defun trace-definition (symbol)
+  ;; Resolve once, before encapsulation changes the definition SBCL sees.
+  (ignore-errors
+    (let ((location (loop for source in (sb-introspect:find-definition-sources-by-name symbol :function)
+                          thereis (sbcl-source-location source symbol))))
+      (when location
+        (destructuring-bind (path line column) location
+          (make-json-object "path" path "line" (1+ line) "column" (1+ column)))))))
+
+(defun record-trace (log name source kind values selection start parent &optional call)
   (let* ((*tracing-internal* t)
+         (now (if call (trace-time-us log) start))
          (thread (thread-id sb-thread:*current-thread*))
-         (labels (loop for value in values repeat 12 collect (trace-label value))))
+         (indices nil) (labels nil) (witnesses nil))
+    (loop for value in values for i from 0 below 12
+          when (or (eq selection :all) (member i selection)) do
+            (push i indices)
+            (push (trace-label value) labels)
+            (push (unless (sb-ext:stack-allocated-p value)
+                    (sb-ext:make-weak-pointer value)) witnesses))
     (bt:with-lock-held ((trace-log-lock log))
       (let* ((ring (trace-log-events log))
              (i (trace-log-cursor log))
-             (id (or call (incf (trace-log-next-call log)))))
+             (id (or call (incf (trace-log-next-call log))))
+             (event (make-json-object
+                     "seq" (1+ i) "threadId" thread "callId" id "parentId" parent
+                     "kind" kind "function" name "timeUs" now
+                     "indices" (or (nreverse indices) (json-empty-array))
+                     "values" (or (nreverse labels) (json-empty-array)))))
+        (when source (push (cons "definition" source) event))
+        (when call (push (cons "durationUs" (- now start)) event))
         (setf (aref ring (mod i (length ring)))
-              (make-json-object "seq" (1+ i) "threadId" thread "callId" id
-                                "parentId" *parent-call* "kind" kind
-                                "function" (format nil "~A::~A" (package-name (symbol-package symbol))
-                                                   (symbol-name symbol))
-                                "values" (or labels (json-empty-array))))
+              (make-trace-record :event event :witnesses (nreverse witnesses)))
         (incf (trace-log-cursor log))
         id))))
 
-(defun tracing-wrapper (symbol log)
-  (lambda (original &rest args)
-    (if (or *in-debugger* *tracing-internal* (not (eq log *trace-log*)))
-        (apply original args)
-        (let ((call (record-trace log symbol "call" args))
-              (normal nil))
-          (unwind-protect
-               (let ((results (let ((*parent-call* call))
-                                (multiple-value-list (apply original args)))))
-                 (setf normal t)
-                 (record-trace log symbol "return" results call)
-                 (values-list results))
-            (unless normal (record-trace log symbol "unwind" nil call)))))))
+(defun tracing-wrapper (symbol log arguments returns)
+  (let ((name (format nil "~A::~A" (package-name (symbol-package symbol)) (symbol-name symbol)))
+        (source (trace-definition symbol)))
+    (lambda (original &rest args)
+      (if (or *in-debugger* *tracing-internal* (not (eq log *trace-log*)))
+          (apply original args)
+          (let* ((start (trace-time-us log))
+                 ;; A function can still be running when the trace is replaced.
+                 (parent (when (eq (car *parent-call*) log) (cdr *parent-call*)))
+                 (id (record-trace log name source "call" args arguments start parent))
+                 (*parent-call* (cons log id))
+                 (normal nil))
+            (unwind-protect
+                 (let ((results (multiple-value-list (apply original args))))
+                   (setf normal t)
+                   (record-trace log name source "return" results returns start parent id)
+                   (values-list results))
+              (unless normal
+                (record-trace log name source "unwind" nil nil start parent id))))))))
 
 (defun stop-tracing ()
   (let ((log (shiftf *trace-log* nil)))
@@ -51,8 +90,18 @@
       (dolist (symbol (trace-log-functions log))
         (ignore-errors (sb-int:unencapsulate symbol 'sextant-trace))))))
 
-(defun set-traced-functions (names)
-  (let ((symbols (remove-duplicates
+(defun capture-positions (capture key)
+  (if (not capture) :all
+      (let ((positions (json-get capture key)))
+        (unless (and (listp positions) (<= (length positions) 12)
+                     (every (lambda (n) (typep n '(integer 0 11))) positions))
+          (error "~A must contain positions from 0 to 11" key))
+        positions)))
+
+(defun set-traced-functions (names &optional capture)
+  (let ((arguments (capture-positions capture "arguments"))
+        (returns (capture-positions capture "returns"))
+        (symbols (remove-duplicates
                   (loop for name in names for symbol = (find-symbol-in-packages name)
                         unless (breakable-p symbol) do (error "Cannot trace ~A" name)
                         collect symbol))))
@@ -62,12 +111,12 @@
         (setf *trace-log* log)
         (handler-case
             (dolist (symbol symbols)
-              (sb-int:encapsulate symbol 'sextant-trace (tracing-wrapper symbol log))
+              (sb-int:encapsulate symbol 'sextant-trace (tracing-wrapper symbol log arguments returns))
               (push symbol (trace-log-functions log)))
           (error (e) (stop-tracing) (error e)))))
     (make-json-object "functions" (or names (json-empty-array)))))
 
-(defun trace-events (&optional thread)
+(defun trace-records (&optional thread)
   (let ((log *trace-log*))
     (when log
       (bt:with-lock-held ((trace-log-lock log))
@@ -75,8 +124,104 @@
               with end = (trace-log-cursor log)
               for i from (max 0 (- end (length ring))) below end
               for entry = (aref ring (mod i (length ring)))
-              when (or (null thread) (eql (json-get entry "threadId") thread))
+              when (or (null thread) (eql (json-get (trace-record-event entry) "threadId") thread))
                 collect entry)))))
+
+(defun trace-events (&optional thread)
+  (mapcar #'trace-record-event (trace-records thread)))
+
+(defun correlate-value (observations value entry role location)
+  ;; Look up actual values, never the printed preview. Keep one recent witness
+  ;; per role, within this thread and response only. Identity is not data flow.
+  (let* ((previous (gethash value observations))
+         (evidence (if (or (numberp value) (characterp value) (symbolp value))
+                       "possible" "sameObject"))
+         (matches
+           (loop for (kind . target) in previous
+                 unless (and (equal role kind)
+                             (eql (json-get target "callId") (json-get location "callId"))
+                             (eql (json-get target "frameId") (json-get location "frameId")))
+                   collect (acons "evidence" evidence target))))
+    (setf (gethash value observations)
+          (acons role (acons "role" role location)
+                 (remove role previous :key #'car :test #'equal)))
+    (if matches (acons "matches" matches entry) entry)))
+
+(defun trace-snapshots (record observations role)
+  (let* ((event (trace-record-event record))
+         (positions (json-get event "indices"))
+         (labels (json-get event "values")))
+    (or (when (listp positions)
+          (loop for index in positions for label in labels
+                for pointer in (trace-record-witnesses record)
+                for item = (make-json-object "index" index "value" label)
+                collect
+                (multiple-value-bind (value valid) (when pointer (sb-ext:weak-pointer-value pointer))
+                  (if valid
+                      (correlate-value observations value item role
+                                       (make-json-object "callId" (json-get event "callId")
+                                                         "index" index))
+                      item))))
+        (json-empty-array))))
+
+(defun trace-tree (records &optional (threads (make-hash-table)))
+  "Preorder rows keep deep recursion out of both protocol encoders.
+An evicted parent or entry is marked, never reconstructed by guessing."
+  (let ((by-id (make-hash-table)) (children (make-hash-table)) roots rows)
+    (dolist (record records)
+      (let* ((event (trace-record-event record))
+             (thread (json-get event "threadId"))
+             (observations (or (gethash thread threads)
+                               (setf (gethash thread threads) (make-hash-table :test 'eql))))
+             (id (json-get event "callId"))
+             (parent (json-get event "parentId"))
+             (kind (json-get event "kind"))
+             (entering (equal kind "call"))
+             (row (gethash id by-id)))
+        (unless row
+          (setf row (make-json-object
+                     "callId" id "parentId" parent "threadId" thread
+                     "function" (json-get event "function")
+                     "startUs" (- (json-get event "timeUs") (or (json-get event "durationUs") 0))
+                     "status" "active" "arguments" (json-empty-array) "returns" (json-empty-array)))
+          (when (json-get event "definition")
+            (push (cons "definition" (json-get event "definition")) row))
+          (unless entering (push (cons "entryMissing" t) row))
+          (setf (gethash id by-id) row)
+          (if parent (push id (gethash parent children)) (push id roots)))
+        (if entering
+            (setf (cdr (assoc "arguments" row :test #'equal)) (trace-snapshots record observations "argument"))
+            (progn
+              (setf (cdr (assoc "status" row :test #'equal)) kind
+                    (cdr (assoc "returns" row :test #'equal)) (trace-snapshots record observations "return"))
+              (push (cons "durationUs" (json-get event "durationUs")) (gethash id by-id))))))
+    (maphash (lambda (parent ids)
+               (unless (gethash parent by-id)
+                 (dolist (id ids)
+                   (push (cons "parentMissing" t) (gethash id by-id))
+                   (push id roots))))
+             children)
+    (labels ((visit (id depth)
+               (push (acons "depth" depth (gethash id by-id)) rows)
+               (dolist (child (sort (gethash id children) #'<)) (visit child (1+ depth)))))
+      (dolist (root (sort roots #'<)) (visit root 0)))
+    (make-json-object "calls" (or (nreverse rows) (json-empty-array)))))
+
+(defun trace-command (tokens)
+  (let (capture functions)
+    (dolist (token tokens)
+      (cond ((starts-with-subseq "--" token)
+             (let* ((equals (position #\= token))
+                    (option (subseq token 2 equals)))
+               (unless (and equals (member option '("arguments" "returns") :test #'equal))
+                 (error "Use --arguments=0,1 or --returns=0; empty selects none"))
+               (let ((value (subseq token (1+ equals))))
+                 (push (cons option (unless (zerop (length value))
+                                      (mapcar #'parse-integer (cl-ppcre:split "," value))))
+                       capture))))
+            (t (push token functions))))
+    (unless functions (error "Select a function to trace"))
+    (set-traced-functions (nreverse functions) capture)))
 
 (defun trace-report (thread)
   (with-output-to-string (stream)

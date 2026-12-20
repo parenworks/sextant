@@ -1,4 +1,4 @@
-.PHONY: build clean test test-emacs test-triage
+.PHONY: build clean test test-emacs test-triage test-jory
 OUTPUT ?= sextant
 
 build:
@@ -21,11 +21,11 @@ test:
 		--eval '(ql:quickload :sextant)' \
 		--load tests/providers.lisp --load extensions/fluxion/test.lisp
 
-test-triage:
+test-triage test-jory:
 	@set -eu; dir=$$(mktemp -d); \
 	  trap 'rm -f "$$dir/sextant"; rmdir "$$dir"' EXIT; \
 	  $(MAKE) build OUTPUT="$$dir/sextant"; \
-	  timeout 90 python3 -Bu tests/triage.py "$$dir/sextant"
+	  timeout 90 python3 -Bu tests/$(patsubst test-%,%,$@).py "$$dir/sextant"
 
 test-emacs:
 	SEXTANT="$(abspath $(OUTPUT))" emacs -Q --batch -L emacs -l sextant-tests.el \

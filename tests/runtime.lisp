@@ -25,6 +25,26 @@
     (assert (and (null value) (eq status :missing)))
     value))
 
+(defun history-echo (ignored payload)
+  (declare (ignore ignored))
+  (values :ignored payload (copy-seq payload)))
+
+(defun history-abort ()
+  (throw 'cancel :cancelled))
+
+(defun history-run (hidden payload)
+  (declare (optimize (debug 3) (speed 0)))
+  (multiple-value-bind (status same copy) (history-echo hidden payload)
+    (declare (ignore status))
+    (catch 'cancel (history-abort))
+    (setf (aref same 0) #\Z)
+    (sextant.runtime:pause)
+    (assert (and (eq payload same) (not (eq copy same))))
+    :done))
+
+(defun history-depth (n)
+  (if (zerop n) 0 (1+ (history-depth (1- n)))))
+
 (let ((path (sextant.runtime:start))
       (hook sb-ext:*invoke-debugger-hook*))
   (unwind-protect

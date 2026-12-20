@@ -25,6 +25,8 @@
 (define-key sextant-trace-mode-map (kbd "g") #'sextant-debug-trace)
 (define-key sextant-trace-mode-map (kbd "TAB") #'forward-button)
 (define-key sextant-trace-mode-map (kbd "<backtab>") #'backward-button)
+(define-key sextant-trace-mode-map (kbd "o") #'sextant-trace-definition)
+(define-key sextant-trace-mode-map (kbd "^") #'sextant-trace-parent)
 
 (defun sextant-trace--clear ()
   (cl-incf sextant-trace--generation)
@@ -47,6 +49,17 @@
                (plist-put item :children (plist-get body :variables))
                (sextant-trace--render)))))))))
 
+(defun sextant-trace--matches (item)
+  (mapconcat
+   (lambda (match)
+     (format "  [%s: %s]"
+             (if (equal (plist-get match :evidence) "sameObject") "same object" "possible")
+             (if (plist-get match :frameId)
+                 (format "%s in frame %d" (plist-get match :name) (plist-get match :frameId))
+               (format "#%d %s[%d]" (plist-get match :callId)
+                       (plist-get match :role) (plist-get match :index)))))
+   (plist-get item :matches) ""))
+
 (defun sextant-trace--value (item indent)
   (let* ((children (plist-get item :children))
          (expand (> (plist-get item :variablesReference) 0))
@@ -60,7 +73,7 @@
                             'face (if (or match (eq item sextant-trace--condition)) 'error 'link)
                             'action (lambda (_) (sextant-trace--toggle item)))
       (insert (propertize label 'face (if match 'error 'default))))
-    (insert "\n")
+    (insert (propertize (sextant-trace--matches item) 'face 'shadow) "\n")
     (when children
       (seq-doseq (child (seq-take children 32))
         (sextant-trace--value child (+ indent 4)))
@@ -72,7 +85,7 @@
         (source (plist-get frame :source)))
     (insert "\n")
     (insert-text-button
-     (format "%s  %s" (plist-get frame :name)
+     (format "Frame %d  %s  %s" id (plist-get frame :name)
              (if source (format "%s:%s" (plist-get source :name) (plist-get frame :line))
                "[no source]"))
      'face 'font-lock-function-name-face 'follow-link t
@@ -84,11 +97,63 @@
     (seq-doseq (item (plist-get frame :bindings)) (sextant-trace--value item 2))
     (when (plist-get frame :moreBindings) (insert "  More locals in Dape\n"))))
 
+(defun sextant-trace--call-at-point ()
+  (or (get-text-property (line-beginning-position) 'sextant-call)
+      (user-error "Select a recorded call")))
+
+(defun sextant-trace-definition ()
+  "Visit the definition recorded when tracing started, without changing frames."
+  (interactive)
+  (let* ((site (plist-get (sextant-trace--call-at-point) :definition))
+         (path (and site (dape--file-name-local sextant-trace--connection (plist-get site :path)))))
+    (unless (and path (file-readable-p path)) (user-error "No recorded definition available"))
+    (pop-to-buffer (find-file-noselect path) '(display-buffer-reuse-window display-buffer-pop-up-window))
+    (goto-char (point-min))
+    (forward-line (1- (plist-get site :line)))
+    (move-to-column (1- (plist-get site :column)))))
+
+(defun sextant-trace-parent ()
+  "Move to the recorded parent of this call."
+  (interactive)
+  (let* ((item (sextant-trace--call-at-point))
+         (parent (plist-get item :parentId))
+         (pos (when parent (text-property-any (point-min) (point-max) 'sextant-call-id parent))))
+    (unless pos (user-error "No parent in this window of history"))
+    (goto-char pos)))
+
+(defun sextant-trace--call (call)
+  (let* ((start (point))
+         (indent (make-string (* 2 (plist-get call :depth)) ?\s))
+         (open (plist-get call :open))
+         (duration (plist-get call :durationUs))
+         (site (plist-get call :definition))
+         (id (plist-get call :callId)))
+    (insert-text-button
+     (format "%s%s #%d %s  %s%s%s%s%s"
+             indent (if open "[-]" "[+]") id (plist-get call :function)
+             (plist-get call :status)
+             (mapconcat (lambda (item) (concat " " (plist-get item :value))) (plist-get call :returns) "")
+             (if duration (format "  %d us" duration) "")
+             (if (plist-get call :entryMissing) "  [entry expired]" "")
+             (if (plist-get call :parentMissing) "  [parent outside view]" ""))
+     'face 'font-lock-function-name-face 'follow-link t
+     'action (lambda (_) (plist-put call :open (not open)) (sextant-trace--render)))
+    (insert "\n")
+    (when open
+      (insert (format "%s    +%d us  %s\n" indent (plist-get call :startUs)
+                      (if site (format "%s:%d" (plist-get site :path) (plist-get site :line))
+                        "No definition available")))
+      (dolist (group '((:arguments . "argument") (:returns . "return")))
+        (seq-doseq (item (plist-get call (car group)))
+          (insert (format "%s    %s[%d] = %s%s\n" indent (cdr group) (plist-get item :index)
+                          (plist-get item :value) (sextant-trace--matches item))))))
+    (add-text-properties start (point) (list 'sextant-call call 'sextant-call-id id))))
+
 (defun sextant-trace--render ()
   (let* ((inhibit-read-only t)
          (row (line-number-at-pos))
          (body sextant-trace--body)
-         (events (plist-get body :events))
+         (calls (plist-get body :calls))
          (restarts (plist-get body :restarts)))
     (erase-buffer)
     (insert (propertize (format "LIVE  Thread %d" (plist-get body :threadId)) 'face 'bold)
@@ -97,11 +162,10 @@
     (seq-doseq (frame (plist-get body :frames)) (sextant-trace--frame frame))
     (when (> (plist-get body :hiddenFrames) 0)
       (insert (format "\n%d other frames in Dape\n" (plist-get body :hiddenFrames))))
-    (when (seq-some #'identity events)
-      (insert "\n" (propertize "Recorded calls (snapshots)" 'face 'bold) "\n")
-      (seq-doseq (event events)
-        (insert (format "  #%s %s %s  %s\n" (plist-get event :callId) (plist-get event :kind)
-                        (plist-get event :function) (string-join (plist-get event :values) ", ")))))
+    (when (seq-some #'identity calls)
+      (insert "\n" (propertize "Recorded calls" 'face 'bold)
+              "    RET snapshots   o definition   ^ parent\n")
+      (seq-doseq (call calls) (sextant-trace--call call)))
     (when (seq-some #'identity restarts)
       (insert "\nRestarts  "
               (mapconcat (lambda (r) (format "[%d] %s" (plist-get r :index) (plist-get r :name)))

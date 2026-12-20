@@ -84,6 +84,15 @@ def check_import(restart, expected):
                 assert "HANDLE-ACTION" in action["name"] and action["expression"].startswith("(rescore "), action
                 assert caller["name"] == "IMPORT-PROJECT" and caller["expression"].startswith("(fx:handle-action "), caller
                 assert [e["values"] for e in trace["events"]] == [[":URGENT"], ["NIL"]]
+                lookup, = trace["calls"]
+                assert lookup["function"] == "TRIAGE::PRIORITY-WEIGHT"
+                assert Path(lookup["definition"]["path"]) == APP / "score.lisp"
+                bindings = {b["name"]: b for b in top["bindings"]}
+                board_link, = bindings["BOARD"]["matches"]
+                assert board_link["evidence"] == "sameObject" and board_link["frameId"] == action["id"]
+                for name, role in (("WEIGHT", "return"), ("LABEL", "argument")):
+                    link, = [m for m in bindings[name]["matches"] if m["role"] == role]
+                    assert link["evidence"] == "possible" and link["callId"] == lookup["callId"]
                 for entry, names in [(action, {"BOARD", "PARAMS"}), (caller, {"BOARD", "LABEL"})]:
                     mapped = {v["name"] for v in entry["bindings"] if "bindingRange" in v}
                     assert names <= mapped, entry

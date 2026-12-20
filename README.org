@@ -101,12 +101,18 @@ Type =:restarts= to see the application's available recovery operations.
 In Emacs/Dape and Neovim/nvim-dap, the [[file:docs/DEBUGGING.org::*Live Trace Inspector][Live Trace Inspector]] shows
 the failing expression and its callers together. Press Enter on a frame
 to select it, or on a value to inspect it without leaving the trace.
-Live frames need no tracing setup. Completed calls appear separately,
-only if you enabled recording before the failure.
+Live frames need no tracing setup. Enable recording before the failure
+to see a tree of earlier calls. Enter expands snapshots, =^= selects the
+parent and =o= opens the recorded definition. A shared object is stronger
+evidence than a matching scalar, but neither proves an assignment.
 
 For a small Fluxion application, run =make test-triage= or follow the
 [[file:examples/triage/README.org][Project Triage walkthrough]]. It compares editing mistakes with a bad
 import, traces the missing weight, and exercises two different recoveries.
+
+With the optional local Jory and C3PO IMAP systems, =make test-jory=
+exercises a synthetic multipart FETCH and a deliberately faulty response
+consumer. See the [[file:docs/DEBUGGING.org::*Offline Jory exercise][offline walkthrough]]. No mail service is needed.
 
 See [[file:docs/DEBUGGING.org][debugging and tracing]] for Emacs/Dape, Neovim/nvim-dap, Vim/Vimspector,
 VS Code, attaching to an existing image, safety, and the protocol reference.

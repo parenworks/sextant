@@ -62,7 +62,10 @@ sbcl --noinform --non-interactive --load examples/triage/run.lisp --end-toplevel
 4. In Emacs or Neovim the Live Trace Inspector shows the two callers
    (=HANDLE-ACTION= and =IMPORT-PROJECT=) below =RESCORE=. Press Enter on
    a heading to select that frame, or on the board to drill into its cell.
-   The recorded calls show that the lookup returned NIL for :URGENT.
+   Open the recorded PRIORITY-WEIGHT row to see argument 0 (:URGENT)
+   and return 0 (NIL). Press =o= to visit its definition. The BOARD
+   links show shared object identity. The NIL link is only a candidate:
+   other functions can return NIL as well.
    You can also enter =:trace= in the console. Select =RESCORE= and evaluate
    =(* issues (priority-weight :critical))= in this frame to preview 12
    without changing the board.

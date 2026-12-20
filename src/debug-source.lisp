@@ -208,7 +208,7 @@
         (concatenate 'string (subseq (frame-site-text site) start (+ start 197)) "...")
         (subseq (frame-site-text site) start end))))
 
-(defun inspection-frame (stop frame)
+(defun inspection-frame (stop frame observations)
   (let* ((entry (stack-frame-entry stop frame))
          (site (site-for stop frame))
          (form (and site (frame-site-form site)))
@@ -220,7 +220,10 @@
                  collect (let ((var (variable-entry stop name value)))
                            (when range (push (cons "bindingRange" range) var))
                            (when (matches-datum-p stop value) (push (cons "matchesDatum" t) var))
-                           var))))
+                           (correlate-value observations value var "binding"
+                                            (make-json-object "frameId" (live-frame-id frame)
+                                                              "frame" (json-get entry "name")
+                                                              "name" name))))))
     (when form (push (cons "expression" (inspection-expression site)) entry))
     (when (nthcdr 32 locals) (push (cons "moreBindings" t) entry))
     (acons "bindings" (or variables (json-empty-array)) entry)))
@@ -231,12 +234,16 @@
          (thread (suspension-id stop))
          (condition (suspension-condition stop))
          (frames (suspension-frames stop))
-         (history (trace-events thread)))
+         (history (trace-records thread))
+         (observations (make-hash-table :test 'eql))
+         (threads (make-hash-table)))
     (unless (or selected (json-get args "threadId")) (error "Select a frame or thread"))
     (when selected (get-live-frame stop selected))
     (when (and (json-get args "threadId") (not (eql thread (json-get args "threadId"))))
       (error "Frame does not belong to this thread"))
-    (let* ((visible (loop for frame in frames
+    (setf (gethash thread threads) observations)
+    (let* ((tree (trace-tree (last history 48) threads))
+           (visible (loop for frame in frames
                           when (or (eq frame (first frames)) (application-frame-p frame)
                                    (eql selected (live-frame-id frame)))
                             collect frame))
@@ -248,10 +255,13 @@
        "threadId" thread
        "condition" (when condition (condition-summary condition))
        "conditionReference" (if condition (object-handle stop condition) 0)
-       "frames" (or (loop for frame in page collect (inspection-frame stop frame))
+       ;; Visit callers first so the innermost frame points back to its callers.
+       "frames" (or (reverse (loop for frame in (reverse page)
+                                   collect (inspection-frame stop frame observations)))
                     (json-empty-array))
        "hiddenFrames" (- (length frames) (length page))
-       "events" (or (last history 12) (json-empty-array))
+       "calls" (json-get tree "calls")
+       "events" (or (mapcar #'trace-record-event (last history 12)) (json-empty-array))
        "restarts" (or (loop for r in (suspension-restarts stop) for i from 0 repeat 16
                             collect (make-json-object "index" i "name" (string (restart-name r))))
                       (json-empty-array))))))
