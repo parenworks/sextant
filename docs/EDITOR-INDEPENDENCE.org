@@ -1,0 +1,65 @@
+#+title: Sextant protocol strategy and Alive comparison
+
+* Decision
+
+Common Lisp functionality belongs in the server or the debugged image,
+not a particular editor. A plain stdio LSP client needs no editor plugin,
+debugger connection or SLY. A DAP client can debug without an LSP session.
+Use negotiated standard capabilities first; document additions, give them
+independent wire tests, and provide useful fallbacks if absent. A Lisp
+restart is not DAP's restart-the-process command. Editor code should not
+reimplement Lisp scoping or evaluate arbitrary forms to fill in a tooltip.
+
+* Alive-LSP comparison, 2026-12-19
+
+I ran the same UTF-8 JSON-RPC peer and Common Lisp file against
+[[https://github.com/nobody-famous/alive-lsp/tree/9f3c2890ea7acee960d70be759ea4f59dd1970b0][Alive-LSP 9f3c289]] and the pre-change modular Sextant core (4b55dbe).
+Reproduce with SBCL, Quicklisp, Python and a trusted Alive checkout on Linux:
+
+#+begin_src sh
+timeout 40 python3 -B tests/compare.py /absolute/path/sextant /absolute/path/alive-lsp
+#+end_src
+
+One warm-cache smoke run, no framework providers, no editor, local SBCL
+2.6.11. Ready time includes image startup, transport setup and initialize.
+RSS is Linux VmRSS after the probes, not peak memory or heap usage.
+
+| Observation | Alive | Sextant |
+|-------------+-------+---------|
+| Launch | SBCL + Quicklisp, localhost TCP | saved image, stdio |
+| Ready | 1258 ms | 86 ms |
+| RSS | 136856 KiB | 142068 KiB |
+| Completion on mapcar | 42.7 ms, incomplete list includes mapcar | 0.8 ms, includes mapcar |
+| Hover | 2.3 ms, returned value despite disabled advertisement | 0.1 ms, Markdown contents |
+| Definition | 31.7 ms, physical SBCL path | 0.1 ms, unusable SYS: logical URI |
+| Document symbols | found probe | found probe |
+| Semantic tokens | nonempty | nonempty |
+
+Not a throughput ranking: startup models, transports and first-request
+costs differ. A reply is not proof of accurate navigation; the SYS: result
+is an example. The probe does not measure large projects, cross-file
+accuracy, compiler error quality, or debugger reliability.
+
+The comparison exposed two navigation bugs: a logical pathname is not a
+file URI, and an SBCL form number is not a line number. Sextant now resolves
+the compiler's pathname on the server and uses the character offset of
+the enclosing form to locate the declaration. When sources are unavailable
+it can fall back to open documents instead of sending an unusable SYS: URI.
+
+** Source and capability review, distinct from the timed probes
+
+| Area | Alive | Sextant |
+|------+-------+---------|
+| Sync and formatting | Full text; range and on-type formatting | Incremental; document formatting |
+| Shared editing features | Signature help, references, selection ranges, code lenses | Also advertises rename, workspace symbols, hierarchy and inlay hints |
+| Packages, systems, macros | Alive tree views, macro inspector and live package/system requests | SBCL introspection, system loading and provider indexes; no matching macro panel |
+| REPL and tracing | History, thread controls, traced functions, inspector and evaluation in frames | Explicit Lisp commands and DAP console; no equivalent trace history |
+| Conditions and recovery | Alive client debugger and restart selection | DAP stop, scopes, variables and Lisp restart operations |
+| Client boundary | Standard requests plus =$/alive/*= methods | LSP + separate DAP; =sextant/*= additions |
+| Extensibility | Handler dispatch; no equivalent public ASDF provider lifecycle identified | Explicit trusted systems, ordered workspace selection and CLOS callbacks |
+
+See [[https://github.com/nobody-famous/alive-lsp/blob/9f3c2890ea7acee960d70be759ea4f59dd1970b0/src/server.lisp][Alive dispatch]], [[https://github.com/nobody-famous/alive][Alive client]], [[https://github.com/nobody-famous/alive-lsp/issues/31][other clients]],
+[[https://microsoft.github.io/debug-adapter-protocol/specification][DAP]] and [[https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_inlineValue][LSP inline values]].
+Alive's inspector lifecycle and ability to load into an application are
+particularly useful precedents. Do not assume generic clients implement
+either project's private requests or that their schemas are interchangeable.

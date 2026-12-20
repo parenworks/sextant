@@ -22,7 +22,9 @@ Returns (values symbol package) or NIL."
               (when status
                 (return-from find-symbol-in-packages (values sym pkg))))))))
     ;; Search standard packages
-    (dolist (pkg-name '("COMMON-LISP" "COMMON-LISP-USER" "KEYWORD"))
+    (dolist (pkg-name (if *source-package*
+                          (list *source-package* "COMMON-LISP" "COMMON-LISP-USER" "KEYWORD")
+                          '("COMMON-LISP" "COMMON-LISP-USER" "KEYWORD")))
       (let ((pkg (find-package pkg-name)))
         (when pkg
           (multiple-value-bind (sym status) (find-symbol uname pkg)
@@ -190,6 +192,53 @@ Merges results from the source index and the running image."
     ((boundp sym) 6)                                    ; Variable
     (t 6)))                                             ; Variable
 
+(defvar *source-text-cache* nil
+  "Per-request snapshots; several xrefs often refer to the same source file.")
+
+(defun definition-token-offset (text offset name)
+  ;; SBCL's character offset precedes the enclosing top-level form. A single
+  ;; MACROLET can define many functions, e.g. MAPCAR, MAPLIST and MAPCAN.
+  (let ((depth 0) (cursor offset) (first nil) (argument nil))
+    (loop
+      (multiple-value-bind (start end) (sextant.ext:next-token text cursor)
+        (unless start (return first))
+        (setf cursor end)
+        (case (char text start)
+          (#\( (unless first (setf first start))
+               (incf depth)
+               (setf argument 0))
+          (#\) (when (<= (decf depth) 0) (return first))
+               (setf argument nil))
+          (otherwise
+           (when (and name (eql argument 1)
+                      (string-equal name text :start2 (1+ (or (position #\: text :start start
+                                                                         :end end :from-end t)
+                                                            (1- start)))
+                                              :end2 end))
+             (return start))
+           (when argument (incf argument))))))))
+
+#+sbcl
+(defun sbcl-source-location (source &optional symbol)
+  "Return an editor location or NIL when the compiler's sources aren't installed."
+  (let* ((pathname (sb-introspect:definition-source-pathname source))
+         (file (and pathname (ignore-errors (probe-file (translate-logical-pathname pathname))))))
+    (when file
+      (handler-case
+          (let* ((path (uiop:native-namestring file))
+                 (text (or (and *source-text-cache* (gethash path *source-text-cache*))
+                           (let ((contents (uiop:read-file-string file)))
+                             (when *source-text-cache*
+                               (setf (gethash path *source-text-cache*) contents))
+                             contents)))
+                 (offset (sb-introspect:definition-source-character-offset source))
+                 (pos (when (and offset (< offset (length text)))
+                        (definition-token-offset text offset (and symbol (symbol-name symbol)))))
+                 (point (offset-to-line-col text (or pos 0))))
+            (list path (car point) (cdr point)))
+        (file-error () nil)
+        (stream-error () nil)))))
+
 (defun symbol-definition-location (name)
   "Find the source location of symbol NAME.
 Returns (path line col) or NIL."
@@ -209,13 +258,7 @@ Returns (path line col) or NIL."
                         (sb-introspect:find-definition-sources-by-name
                          sym :function)
                       (error () nil))))
-        (when (and source (first source))
-          (let* ((src (first source))
-                 (namestring (sb-introspect:definition-source-pathname src))
-                 (form-path (sb-introspect:definition-source-form-number src)))
-            (when namestring
-              (let ((path (namestring namestring)))
-                (list path (or form-path 0) 0)))))))))
+        (loop for src in source thereis (sbcl-source-location src sym))))))
 
 ;;; --- Diagnostics ---
 
@@ -291,49 +334,14 @@ Returns a list of (path line col) entries."
     #+sbcl
     (multiple-value-bind (sym) (find-symbol-in-packages name)
       (when sym
-        ;; Who calls this function?
-        (when (fboundp sym)
-          (handler-case
-              (let ((callers (sb-introspect:who-calls sym)))
-                (dolist (caller callers)
-                  (let ((source (sb-introspect:definition-source-pathname caller)))
-                    (when source
-                      (let ((path (namestring source))
-                            (form-num (sb-introspect:definition-source-form-number caller)))
-                        (push (list path (or form-num 0) 0) results))))))
-            (error () nil)))
-        ;; Who binds this variable?
-        (when (boundp sym)
-          (handler-case
-              (let ((binders (sb-introspect:who-binds sym)))
-                (dolist (binder binders)
-                  (let ((source (sb-introspect:definition-source-pathname binder)))
-                    (when source
-                      (let ((path (namestring source))
-                            (form-num (sb-introspect:definition-source-form-number binder)))
-                        (push (list path (or form-num 0) 0) results))))))
-            (error () nil)))
-        ;; Who references this variable?
-        (handler-case
-            (let ((refs (sb-introspect:who-references sym)))
-              (dolist (ref refs)
-                (let ((source (sb-introspect:definition-source-pathname ref)))
-                  (when source
-                    (let ((path (namestring source))
-                          (form-num (sb-introspect:definition-source-form-number ref)))
-                      (push (list path (or form-num 0) 0) results))))))
-          (error () nil))
-        ;; Who macroexpands this?
-        (when (macro-function sym)
-          (handler-case
-              (let ((expanders (sb-introspect:who-macroexpands sym)))
-                (dolist (expander expanders)
-                  (let ((source (sb-introspect:definition-source-pathname expander)))
-                    (when source
-                      (let ((path (namestring source))
-                            (form-num (sb-introspect:definition-source-form-number expander)))
-                        (push (list path (or form-num 0) 0) results))))))
-            (error () nil)))))
+        (flet ((collect-locations (lookup)
+                 (dolist (source (ignore-errors (funcall lookup sym)))
+                   (when-let ((location (sbcl-source-location source)))
+                     (push location results)))))
+          (when (fboundp sym) (collect-locations #'sb-introspect:who-calls))
+          (when (boundp sym) (collect-locations #'sb-introspect:who-binds))
+          (collect-locations #'sb-introspect:who-references)
+          (when (macro-function sym) (collect-locations #'sb-introspect:who-macroexpands)))))
     ;; Deduplicate
     (remove-duplicates results :test #'equal)))
 
@@ -377,12 +385,8 @@ Returns list of (name kind container-name path line col)."
                              (when (fboundp sym)
                                (let ((sources (sb-introspect:find-definition-sources-by-name
                                                sym :function)))
-                                 (when (and sources (first sources))
-                                   (let* ((src (first sources))
-                                          (path (sb-introspect:definition-source-pathname src))
-                                          (form-num (sb-introspect:definition-source-form-number src)))
-                                     (when path
-                                       (list (namestring path) (or form-num 0) 0))))))
+                                 (loop for source in sources
+                                       thereis (sbcl-source-location source sym))))
                            (error () nil))
                          #-sbcl nil))
                 (push (list (string-downcase name)
@@ -429,16 +433,11 @@ Returns list of (caller-name path line col)."
         (handler-case
             (let ((callers (sb-introspect:who-calls sym)))
               (dolist (caller callers)
-                (let ((source (sb-introspect:definition-source-pathname caller)))
-                  (when source
-                    (let* ((path (namestring source))
-                           (form-num (or (sb-introspect:definition-source-form-number caller) 0))
-                           (plist (sb-introspect:definition-source-plist caller))
-                           (caller-name (or (getf plist :name)
-                                            (format nil "form-~d" form-num))))
-                      (push (list (format nil "~(~a~)" caller-name)
-                                  path form-num 0)
-                            results))))))
+                (when-let ((location (sbcl-source-location caller)))
+                  (let* ((plist (sb-introspect:definition-source-plist caller))
+                         (caller-name (or (getf plist :name)
+                                          (format nil "form-~d" (second location)))))
+                    (push (cons (format nil "~(~a~)" caller-name) location) results)))))
           (error () nil))))
     (remove-duplicates results :test #'equal)))
 

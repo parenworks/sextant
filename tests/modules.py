@@ -7,6 +7,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import unquote, urlsplit
+
+from wire import Peer
 
 
 SERVER = Path(sys.argv[1]).resolve()
@@ -108,8 +111,46 @@ def check_debounce(root):
         assert URI.encode() in output and b'other.lisp' in output
 
 
+def check_source_navigation(root):
+    """SBCL may ship without sources. Never return an unopenable SYS: URI."""
+    symbols = ['mapcar', 'cl:maplist', 'cl:car']
+    doc = dict(uri=(root / 'probe #1%.lisp').as_uri())
+    text = '\n'.join(symbols) + '\n(defun sextant-test-local () nil)\nsextant-test-local'
+    with subprocess.Popen([SERVER, '--no-compile', '--no-dap'], cwd=root,
+                          env=dict(os.environ, SEXTANT_LOG=str(root / 'paths.log')),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        client = Peer(process.stdout, process.stdin)
+        client.lsp('initialize', {'capabilities': {}})
+        client.lsp('initialized', {}, True)
+        client.lsp('textDocument/didOpen', dict(
+            textDocument=dict(**doc, languageId='lisp', version=1, text=text)), True)
+
+        def definition(line):
+            return client.lsp('textDocument/definition', dict(
+                textDocument=doc, position=dict(line=line, character=1)))
+
+        assert definition(4)['uri'] == doc['uri']
+        locations = [definition(i) for i in range(len(symbols))]
+        for name, location in zip(symbols, locations):
+            if location is None:
+                continue
+            uri = urlsplit(location['uri'])
+            assert uri.scheme == 'file' and not uri.netloc and Path(uri.path).is_absolute(), uri
+            pos = location['range']['start']
+            # SBCL source contains form feeds. LSP does not count them as line breaks.
+            line = Path(unquote(uri.path)).read_text().split('\n')[pos['line']]
+            assert line[pos['character']:].lower().startswith(name.split(':')[-1]), (name, line)
+        if any(locations):
+            assert locations[0] and locations[1] and locations[0] != locations[1], locations
+        client.lsp('shutdown')
+        client.lsp('exit', notify=True)
+        assert process.wait(timeout=5) == 0
+        print('PASS escaped URI and SBCL navigation:', sum(map(bool, locations)), 'sources available')
+
+
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    check_source_navigation(root)
     plain, warnings = session(root, [])
     assert plain[2] == {'available': [], 'active': []}
     assert '/' not in plain[1]['capabilities']['completionProvider']['triggerCharacters']

@@ -1,0 +1,176 @@
+#+title: Debugging and inspecting SBCL with Sextant
+
+* The shortest path to a useful stop
+
+Build with =make build=. Use the executable as a stdio DAP adapter with
+the argument =--dap=. Send =launch= with =program= set to the absolute path
+of [[file:../tests/debug-fixture.lisp][tests/debug-fixture.lisp]]. This *loads* a trusted Lisp source file in a
+new image after =configurationDone=. No LSP connection or editor is required.
+Select the =errors= exception filter if your client disables it.
+
+The example signals a type error inside a restart. Sextant displays
+=FIXTURE-FAILURE=, not the request reader. =WEIGHT= is NIL; the expected
+type is NUMBER. Expand the other argument, =PROJECT=, down to the vector
+and the hash table. The table points back to itself: expanding it should
+reuse the handle, not copy the graph. Try =(+ issues 1)= in the REPL.
+Hover and watch only read an unambiguous local by name. They never run
+arbitrary source expressions.
+
+Continue lets the original condition proceed; it does not repair the value.
+For this example, use the Lisp restart =USE-WEIGHT= with the single argument
+3 via the restart request below. The program prints =Recovered: 36=.
+=restartFrame= is different: it unwinds and re-enters a supported SBCL
+frame with its original arguments and the current function definition.
+This can repeat effects. It is not time travel or process restart.
+
+* Clients
+
+- Emacs 29+ with Dape: put =emacs/= on =load-path=, require =sextant-debug=,
+  set =sextant-program= if needed and run =M-x sextant-debug-launch= or
+  =M-x sextant-debug-attach=. Use Dape's locals tree and REPL. The optional
+  binding overlays use Dape 0.28's frame/cleanup internals; Eglot can run
+  independently. The profile manager does not require Dape.
+- Neovim: install [[https://github.com/parenworks/sextant.nvim][sextant.nvim]] and =nvim-dap=, then =:SextantLaunch=,
+  =:SextantRepl= or =:SextantAttach /path/to/dap=. Binding annotations are
+  extmarks; =nvim-dap-ui= is optional.
+- Vim: install Vimspector and add this repository's =vim/= directory to
+  =runtimepath= before plugin loading. Set =g:sextant_program= if needed.
+  Use =:SextantLaunch=, =:SextantAttach /path/to/dap=, and for example
+  =:SextantEval (+ issues 1)=. Use the variables tree, not inline overlays.
+  For vim-lsp, register a server with =cmd= returning =['sextant', '--stdio']=
+  and =allowlist= set to =['lisp']=.
+- VS Code: use [[https://github.com/parenworks/sextant-vscode][sextant-vscode]], set =sextant.serverPath= if needed and use
+  Run and Debug with type =sextant=. Use =request: launch= with =program=
+  or =request: attach= with =socket=. Enable =debug.inlineValues= for annotations.
+
+* Connect to a development image
+
+The =sextant/runtime= ASDF system does not start an LSP server, load Swank
+or replace application-wide debugger hooks. Make Sextant visible to ASDF
+and run in the trusted SBCL application:
+
+#+begin_src lisp
+(ql:quickload :sextant/runtime)
+(sextant.runtime:start) ; returns /tmp/sextant-runtime-XXXXXX/dap
+#+end_src
+
+Pass the returned path to =sextant --connect-runtime PATH= and send a DAP
+=attach= request. This bridges stdio to a Unix socket in a new owner-only
+directory. Then wrap the code of interest on each application thread:
+
+#+begin_src lisp
+(sextant.runtime:with-debugging
+  (run-one-request))
+
+;; Or call this explicitly from a point of interest in the application:
+(sextant.runtime:pause)
+
+;; When finished, from outside the suspended operation:
+(sextant.runtime:stop)
+#+end_src
+
+The scoped error handler runs before unwinding when an error reaches it;
+an inner handler may consume it first. Disconnect releases waits and removes
+adapter wrappers. It does not kill application threads or undo evaluation.
+One controlling DAP connection per image, multiple simultaneous stops.
+Inspection, evaluation and recovery are serviced on the owning thread.
+A resumption invalidates its frame, scope and object IDs. The reader waits
+up to ten seconds for an operation; timeout does not cancel Lisp code.
+
+This grants arbitrary Lisp execution. Only connect trusted clients and use
+trusted code. A private socket excludes other OS users, not other programs
+running as you. For legacy use, =sextant --dap-port 6009= enables unauthenticated
+loopback TCP alongside LSP. Do not expose or forward it. Port 0 selects an
+ephemeral port; the LSP request =sextant/debugEndpoint= returns ={port}= or
+null. With no option, LSP opens no listener. Use =--no-compile= for static
+diagnostics without automatic buffer compilation.
+
+* Trace the path to a failure
+
+With the application functions already loaded, use the DAP REPL:
+
+#+begin_example
+:trace my-app::calculate-priority my-app::priority-weight
+:trace
+:untrace
+#+end_example
+
+The first command replaces the selection and clears history. Reproduce the
+issue, then use =:trace= for recent entry, return and non-local exit records.
+With a selected frame, results are limited to its thread. Trace output is a
+snapshot (256 events, up to 12 summaries per event, 160 characters each),
+not live objects. Opt in only for functions whose arguments can be recorded.
+Wrapping global function definitions affects other threads, can perturb
+timing, and misses inline and local calls. =:untrace= clears the history.
+Trace IDs show nesting, not proof of data provenance.
+
+* Protocol and limits (Sextant extensions v1)
+
+Prioritise standard DAP: =initialize=, =attach= or =launch=, breakpoint
+configuration, =configurationDone=, =threads=, =stackTrace=, =scopes=,
+=variables=, =exceptionInfo=, =evaluate=, =continue=, =restartFrame= and
+=disconnect=. Step into, next and out apply only to SBCL step stops: use
+=(step (my-function ...))= in code compiled with high debug policy.
+See [[file:../tests/step.lisp][the stepping fixture]]. Ordinary exceptions cannot be stepped through.
+Function breakpoints wrap already loaded global functions. Source breakpoints
+approximate entry to the enclosing indexed function, not arbitrary instructions.
+Unresolved breakpoints are unverified. At entry the callee has no live frame
+yet; its arguments are named ARG0, ARG1, etc. Explicit pause is more precise.
+
+The REPL evaluates a form in a selected live frame; without a frame it runs
+asynchronously on a new worker and delivers output events after completion.
+No interactive stdin or persistent REPL bindings. Use =:restarts= and
+=:restart N= for no-argument restarts. Paginate =variables= with =start=
+and =count= (maximum 256 per response). Optimized-out values may be absent.
+
+| Custom DAP command | Arguments | Result |
+|--------------------+-----------+--------|
+| sextant/restarts | frameId | restarts: array of index, name, description |
+| sextant/invokeRestart | frameId, index, arguments (optional JSON array) | resumes via the chosen Lisp restart |
+| sextant/setTrace | functions: array of loaded names, empty to clear | functions |
+| sextant/trace | optional threadId | events: seq, threadId, callId, parentId, kind, function, values |
+| sextant/inlineValues | frameId, path, text, optional LSP range | values: LSP InlineValueText array |
+
+The standard LSP 3.17 =textDocument/inlineValue= is advertised when offered
+by the client and reads frames in the *same image*. The custom DAP request
+is for separate images or clients without that LSP support. Do not send
+source text to an unrelated debug adapter. The server checks path, disk
+contents, compiler timestamp and current text. It uses SBCL top-level
+offsets and subform numbers for ordinary forms, with conservative fallback
+for complex reader syntax. This is not a macro source map. Annotations cover
+simple required parameters and LET/LET* bindings, not every lexical construct.
+An equal error datum marks a candidate, not necessarily the cause.
+
+LSP exposes =capabilities.experimental.sextant.version= 1. Additional
+requests =sextant/formBounds= and =sextant/macroexpand= take =textDocument=,
+=position= and optional =topLevel=; both return =range= and =package= or
+null if no complete form exists. Macro expansion adds =text= and =expanded=;
+set =once= for MACROEXPAND-1. It executes trusted macros in a loaded package,
+not a reconstructed lexical environment. Parsed snapshots are keyed by
+source text identity. Simple IN-PACKAGE declarations distinguish otherwise
+identical definitions; this does not model every package or reader feature.
+
+* Optional inspectors
+
+Make the desired extension ASDs visible to ASDF in the application. Load
+=sextant-fluxion/runtime= for component IDs, children and render flags,
+=sextant-lattice/runtime= for cached cell values, versions, watchers and inputs,
+or =sextant-kairos/runtime= for datom entity, attribute, value, transaction
+and assertion/retraction. These are separate from static providers. They
+do not query a database or force recomputation. Specialise
+=sextant.runtime:inspect-fields= to return an alist of string labels and
+raw children. Registered views must be trusted and non-blocking.
+
+* Reproduction
+
+Run =make test=. With the optional applications in ASDF's registry,
+=SEXTANT_TEST_FRAMEWORKS=1 make test= also checks real framework objects.
+For the optional client tests, build Sextant and set =SEXTANT= to its absolute
+path. Set =DAPE=, =NVIM_DAP=, =SEXTANT_NVIM= and =VIMSPECTOR= to the respective
+client checkout directories. Run from this repository:
+
+#+begin_src sh
+emacs -Q --batch -L "$DAPE" -L emacs -l tests/client.el -f ert-run-tests-batch-and-exit
+nvim --clean --headless -n -i NONE -l tests/client.lua
+vim -Nu NONE -n -i NONE -es -S tests/client.vim
+#+end_src

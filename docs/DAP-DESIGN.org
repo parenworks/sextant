@@ -2,6 +2,8 @@
 #+AUTHOR: Glenn Thompson
 #+DATE: 2025-02-19
 
+Historical proposal, not the implemented protocol. See [[file:DEBUGGING.org][current debugger documentation]].
+
 * Overview
 
 Add DAP (Debug Adapter Protocol) support to Sextant, enabling interactive

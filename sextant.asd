@@ -11,21 +11,30 @@
                              (:file "extensions")
                              (:file "source")))))
 
+(defsystem "sextant/runtime"
+  :description "Opt-in SBCL debug adapter for applications, independent of the LSP loop"
+  :depends-on ("sextant/extensions" "sb-introspect" "sb-bsd-sockets" "sb-concurrency" "sb-posix")
+  :serial t
+  :components ((:module "src"
+                :components ((:file "source-index")
+                             (:file "lisp-introspection")
+                             (:file "debugger")
+                             (:file "inspection")
+                             (:file "trace")
+                             (:file "debug-source")
+                             (:file "dap-handlers")
+                             (:file "dap-server")))))
+
 (defsystem "sextant"
   :version "0.4.0"
   :author "Glenn Thompson"
   :license "MIT"
   :description "A Common Lisp Language Server Protocol (LSP) implementation"
-  :depends-on ("sextant/extensions" "swank")
+  :depends-on ("sextant/runtime" "swank")
   :serial t
   :components ((:module "src"
                 :components
-                ((:file "source-index")
-                 (:file "lisp-introspection")
-                 (:file "diagnostics")
+                ((:file "diagnostics")
                  (:file "handlers")
-                 (:file "debugger")
-                 (:file "dap-handlers")
-                 (:file "dap-server")
                  (:file "server")
                  (:file "main")))))

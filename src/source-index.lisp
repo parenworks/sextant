@@ -42,6 +42,15 @@
 (defvar *index-lock* (bt:make-lock "source-index-lock")
   "Lock protecting all index tables.")
 
+(defvar *source-package* nil)
+
+(defun declaration-position (text pos)
+  ;; CL:READ starts before whitespace and comments, not at the definition.
+  (let* ((open (sextant.ext:next-token text pos))
+         (end (and open (nth-value 1 (sextant.ext:next-token text (1+ open)))))
+         (name (and end (sextant.ext:next-token text end))))
+    (or name open pos)))
+
 ;;; --- Definition form recognition ---
 
 (defparameter *definition-operators*
@@ -110,63 +119,17 @@ NAME is returned as an uppercase string."
 ;;; --- Read-based file indexing ---
 
 (defun index-file (path)
-  "Index a single source file at PATH.
-Reads all top-level forms with CL:READ and records definitions.
-Returns the number of definitions found."
-  (let ((definitions nil)
-        (file-path (namestring (truename path))))
-    (handler-case
-        (with-open-file (stream path :direction :input
-                                     :if-does-not-exist nil)
-          (when stream
-            (let ((*package* (or (find-package "COMMON-LISP-USER")
-                                 *package*))
-                  (*read-eval* nil)
-                  (text (alexandria:read-file-into-string path)))
-              ;; Read all top-level forms, tracking file position
-              (let ((form-positions nil))
-                ;; First pass: collect file positions before each form
-                (file-position stream 0)
-                (loop
-                  (let ((pos (file-position stream)))
-                    (handler-case
-                        (let ((form (read stream nil :eof)))
-                          (when (eq form :eof) (return))
-                          (push (cons pos form) form-positions))
-                      (error () (return)))))
-                ;; Process collected forms
-                (dolist (pos-form (nreverse form-positions))
-                  (let* ((byte-pos (car pos-form))
-                         (form (cdr pos-form))
-                         (line-col (offset-to-line-col text
-                                     (min byte-pos (length text))))
-                         (def-info (definition-form-p form)))
-                    (when def-info
-                      (destructuring-bind (kind name arglist) def-info
-                        (push (make-index-entry
-                               :name name
-                               :package (package-name *package*)
-                               :kind kind
-                               :file file-path
-                               :line (car line-col)
-                               :col (cdr line-col)
-                               :arglist arglist
-                               :uri (path-to-uri file-path))
-                              definitions)))))
-                ;; Also collect references from this file
-                (index-references-in-text text file-path)))))
-      (error (e)
-        (lsp-log "Index error for ~a: ~a" path e)))
-    ;; Store definitions in the global index
-    (bt:with-lock-held (*index-lock*)
-      ;; Remove old entries for this file
-      (remove-file-from-index file-path)
-      ;; Add new entries
-      (dolist (def definitions)
-        (push def (gethash (index-entry-name def) *definition-index*)))
-      ;; Mark as indexed
-      (setf (gethash file-path *indexed-files*) (get-universal-time)))
-    (length definitions)))
+  "Use the same character positions and package context before and after save."
+  (handler-case
+      (let* ((file (truename path))
+             (name (uiop:native-namestring file))
+             (text (uiop:read-file-string file))
+             (count (index-buffer (path-to-uri name) text)))
+        (index-references-in-text text name)
+        (bt:with-lock-held (*index-lock*)
+          (setf (gethash name *indexed-files*) (get-universal-time)))
+        count)
+    (error (e) (lsp-log "Index error for ~a: ~a" path e) 0)))
 
 (defun index-references-in-text (text file-path)
   "Scan TEXT for symbol references and add them to *reference-index*.
@@ -271,11 +234,10 @@ Used for didOpen/didChange to keep the index current before saving."
                       (let ((def-info (definition-form-p form)))
                         (when def-info
                           (destructuring-bind (kind name arglist) def-info
-                            (let ((line-col (offset-to-line-col text
-                                              (min pos (length text)))))
+                            (let ((line-col (offset-to-line-col text (declaration-position text pos))))
                               (push (make-index-entry
                                      :name name
-                                     :package (package-name *package*)
+                                     :package (sextant.source:package-at text pos)
                                      :kind kind
                                      :file file-path
                                      :line (car line-col)
@@ -347,7 +309,12 @@ Returns the total number of definitions found."
   "Look up all definitions of NAME in the index.
 Returns a list of index-entry structs."
   (bt:with-lock-held (*index-lock*)
-    (gethash (string-upcase name) *definition-index*)))
+    (let* ((entries (gethash (string-upcase name) *definition-index*))
+           (local (when *source-package*
+                    (remove-if-not (lambda (entry)
+                                     (equal *source-package* (index-entry-package entry)))
+                                   entries))))
+      (or local entries))))
 
 (defun index-lookup-references (name)
   "Look up all references to NAME in the index.

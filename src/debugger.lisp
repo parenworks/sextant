@@ -8,38 +8,169 @@
 (defvar *dap-debugger-active* nil
   "Whether the DAP debugger is currently active.")
 
-(defvar *dap-stopped-callback* nil
-  "Function called when a condition is caught. Takes (reason thread).")
-
 (defvar *dap-breakpoints* (make-hash-table :test 'equal)
   "Hash of file-path -> list of line numbers for breakpoints.")
 
 (defvar *dap-function-breakpoints* (make-hash-table :test 'equal)
   "Hash of function-name -> t for function breakpoints.")
 
-(defvar *dap-break-on-exceptions* nil
-  "Whether to break on all conditions.")
+(defvar *dap-break-on-exceptions* t)
 
-(defvar *dap-current-condition* nil
-  "The condition currently being debugged.")
+(defstruct debug-client
+  output (reader sb-thread:*current-thread*) (sequence 0) (writer (bt:make-lock "dap-writer"))
+  launch configured (line-base 1) (column-base 1))
 
-(defvar *dap-current-frames* nil
-  "Cached stack frames for the current stopped state.")
+(defstruct suspension
+  client thread id condition frames restarts stepping
+  (commands (sb-concurrency:make-mailbox))
+  (sources (make-hash-table :test 'equal))
+  (objects (make-hash-table)) (identities (make-hash-table :test 'eq)))
 
-(defvar *dap-stepping-mode* nil
-  "Current stepping mode: nil, :into, :over, :out.")
+(defstruct live-frame id raw name source arguments)
+(defvar *debug-client* nil)
+(defvar *debug-lock* (bt:make-lock "dap-sessions"))
+(defvar *stops* (make-hash-table))
+(defvar *owners* (make-hash-table))
+(defvar *thread-ids* (make-hash-table :test 'eq :weakness :key))
+(defvar *last-handle* 0)
+(defvar *in-debugger* nil)
+(defvar *worker-client* nil)
 
-(defvar *dap-frame-vars-cache* (make-hash-table)
-  "Cache of frame-id -> variable list.")
+(defun handle-id ()
+  ;; Never reuse a frame or object ID from a prior stop.
+  (bt:with-lock-held (*debug-lock*) (incf *last-handle*)))
 
-(defvar *dap-next-var-ref* 1
-  "Next variable reference ID for DAP.")
+(defun thread-id (thread)
+  (bt:with-lock-held (*debug-lock*)
+    (or (gethash thread *thread-ids*)
+        (setf (gethash thread *thread-ids*) (incf *last-handle*)))))
 
-(defvar *dap-var-ref-map* (make-hash-table)
-  "Map of variable reference ID -> (frame-index scope-type).")
+(defun sextant.runtime:attached-p ()
+  (and *debug-client* *dap-debugger-active* (debug-client-configured *debug-client*)))
 
-(defvar *dap-stop-reason* nil
-  "Why the debugger last stopped: :exception, :breakpoint, :step, :entry.")
+(defun capture-frames (&optional stepping)
+  (let (frames)
+    (sb-debug:map-backtrace
+     (lambda (frame)
+       (let ((name (ignore-errors (sb-di:debug-fun-name (sb-di:frame-debug-fun frame)))))
+         (push (make-live-frame :id (handle-id) :raw frame :name name) frames)))
+     :from (if stepping (sb-di::find-stepped-frame) :current-frame) :count 128)
+    ;; Leave the application's first frame at the top, not our own
+    ;; capture routine or the condition signalling machinery.
+    (let ((ordered (nreverse frames)))
+      (or (when stepping ordered)
+          (member-if (lambda (frame)
+                       (let ((name (live-frame-name frame)))
+                         (and (symbolp name) name
+                              (not (member (symbol-package name)
+                                           (list (find-package :sextant) (find-package :cl)
+                                                 (find-package :sb-kernel) (find-package :sb-impl)
+                                                 (find-package :sb-int)))))))
+                     ordered)
+          ordered))))
+
+(defun forget-stop (stop)
+  (bt:with-lock-held (*debug-lock*)
+    (when (eq (gethash (suspension-id stop) *stops*) stop)
+      (remhash (suspension-id stop) *stops*))
+    (maphash (lambda (id owner) (when (eq stop owner) (remhash id *owners*))) *owners*)))
+
+(defun stop-owner (id &optional thread-p)
+  (bt:with-lock-held (*debug-lock*)
+    (or (gethash id (if thread-p *stops* *owners*))
+        (error "Unknown or expired debug handle ~S" id))))
+
+(defun on-owner (stop function)
+  ;; The reader never dereferences an SB-DI frame. A resume action runs
+  ;; after replying, since a restart can transfer control out of this loop.
+  (let ((reply (sb-concurrency:make-mailbox)))
+    (bt:with-lock-held (*debug-lock*)
+      (unless (eq (gethash (suspension-id stop) *stops*) stop)
+        (error "Expired suspension"))
+      (sb-concurrency:send-message (suspension-commands stop) (cons function reply)))
+    (let ((answer (sb-concurrency:receive-message reply :timeout 10)))
+      (unless answer (error "Suspended thread did not respond"))
+      (if (car answer) (cdr answer) (error "~A" (cdr answer))))))
+
+(defun service-stop (stop)
+  (loop for job = (sb-concurrency:receive-message (suspension-commands stop))
+        until (eq job :detach) do
+          (let ((resume nil))
+            (handler-case
+                (multiple-value-bind (body action) (funcall (car job) stop)
+                  (setf resume action)
+                  (when resume (forget-stop stop))
+                  (sb-concurrency:send-message (cdr job) (cons t body)))
+              (error (e)
+                (sb-concurrency:send-message (cdr job) (cons nil (princ-to-string e)))))
+            (when resume (return resume)))))
+
+(defun dap-stop (reason &optional condition entry)
+  (let ((client *debug-client*))
+    (when (and (sextant.runtime:attached-p) (not *in-debugger*)
+               (or (null *worker-client*) (eq client *worker-client*)))
+      (let* ((*in-debugger* t)
+             (owner sb-thread:*current-thread*)
+             (id (thread-id owner))
+             (stepping (eq :step reason))
+             (stop (make-suspension :client client :thread owner :id id :stepping stepping
+                                    :condition condition :frames (let ((frames (capture-frames stepping)))
+                                                                  (if entry (cons entry frames) frames))
+                                    :restarts (when condition (compute-restarts condition))))
+             (action nil))
+        (bt:with-lock-held (*debug-lock*)
+          (unless (and (eq client *debug-client*) *dap-debugger-active*)
+            (return-from dap-stop))
+          (setf (gethash id *stops*) stop)
+          (dolist (frame (suspension-frames stop))
+            (setf (gethash (live-frame-id frame) *owners*) stop)))
+        (unwind-protect
+             (progn
+               (send-dap-event "stopped"
+                               (make-json-object "reason" (string-downcase reason)
+                                                 "threadId" id "allThreadsStopped" :false
+                                                 "description" (if condition
+                                                                   (condition-summary condition)
+                                                                   (string-downcase reason)))
+                               client)
+               (setf action (service-stop stop)))
+          (forget-stop stop))
+        (if (functionp action)
+            (let ((*in-debugger* nil)) (funcall action))
+            action)))))
+
+(defun debug-step (condition)
+  (when (typep condition 'sb-ext:step-form-condition)
+    (case (dap-stop :step)
+      (:into (sb-ext:step-into condition))
+      (:next (sb-ext:step-next condition))
+      (:out (invoke-restart 'sb-ext:step-out))
+      (otherwise (sb-ext:step-continue condition)))))
+
+(defun sextant.runtime:pause ()
+  "Cooperative stop at a point chosen by the application."
+  (dap-stop :breakpoint))
+
+(defmacro sextant.runtime:with-debugging (&body body)
+  "Inspect errors before unwinding, only within this dynamic extent."
+  `(let ((sb-ext:*stepper-hook* #'debug-step))
+     (handler-bind ((error (lambda (condition)
+                             (when *dap-break-on-exceptions* (dap-stop :exception condition)))))
+       ,@body)))
+
+(defun detach-debugger ()
+  (bt:with-lock-held (*debug-lock*)
+    (setf *dap-debugger-active* nil)
+    (maphash (lambda (id stop)
+               (declare (ignore id))
+               (sb-concurrency:send-message (suspension-commands stop) :detach))
+             *stops*)
+    (clrhash *stops*)
+    (clrhash *owners*))
+  (stop-tracing)
+  (remove-all-breakpoints)
+  (clrhash *dap-breakpoints*)
+  (clrhash *dap-function-breakpoints*))
 
 (defvar *dap-installed-bp-symbols* (make-hash-table :test 'equal)
   "Map of encapsulation key -> function symbol, for cleanup.
@@ -49,58 +180,6 @@ for function breakpoints.")
 (defvar *dap-installed-fn-bps* (make-hash-table :test 'equal)
   "Set of function names (strings) that currently have a breakpoint
 encapsulation installed.")
-
-(defun dap-stop (reason &optional condition)
-  "Capture frames, notify the client, and block until told to continue.
-REASON is one of :exception, :breakpoint, :step, :entry.
-CONDITION is the condition object (for :exception) or NIL."
-  (setf *dap-stop-reason* reason)
-  (setf *dap-current-condition* condition)
-  (setf *dap-current-frames* (capture-stack-frames))
-  (clrhash *dap-frame-vars-cache*)
-  (setf *dap-next-var-ref* 1)
-  (clrhash *dap-var-ref-map*)
-  (when *dap-stopped-callback*
-    (funcall *dap-stopped-callback* reason
-             sb-thread:*current-thread*))
-  ;; Block this thread until the debugger tells us to continue
-  (dap-wait-for-continue))
-
-(defun install-dap-debugger-hook ()
-  "Install our custom debugger hook to intercept conditions."
-  (setf sb-ext:*invoke-debugger-hook*
-        (lambda (condition hook)
-          (declare (ignore hook))
-          (when (and *dap-debugger-active*
-                     *dap-stopped-callback*
-                     (or *dap-break-on-exceptions*
-                         (typep condition 'error)))
-            (dap-stop :exception condition))))
-  (lsp-log "DAP debugger hook installed"))
-
-(defun uninstall-dap-debugger-hook ()
-  "Remove our custom debugger hook and all installed breakpoints."
-  (setf sb-ext:*invoke-debugger-hook* nil)
-  (setf *dap-debugger-active* nil)
-  (remove-all-breakpoints)
-  (lsp-log "DAP debugger hook removed"))
-
-(defvar *dap-continue-lock* (bt:make-lock "dap-continue-lock"))
-(defvar *dap-continue-cv* (bt:make-condition-variable :name "dap-continue-cv"))
-(defvar *dap-should-continue* nil)
-
-(defun dap-wait-for-continue ()
-  "Block the current thread until the DAP client sends a continue command."
-  (setf *dap-should-continue* nil)
-  (bt:with-lock-held (*dap-continue-lock*)
-    (loop until *dap-should-continue*
-          do (bt:condition-wait *dap-continue-cv* *dap-continue-lock*))))
-
-(defun dap-signal-continue ()
-  "Signal the debugged thread to continue execution."
-  (bt:with-lock-held (*dap-continue-lock*)
-    (setf *dap-should-continue* t)
-    (bt:condition-notify *dap-continue-cv*)))
 
 ;;; --- Breakpoint Installation ---
 
@@ -116,19 +195,30 @@ LINE is 1-based (DAP convention). Returns a symbol or NIL."
   "Create a breakpoint wrapper function for FN-SYM.
 The wrapper signals a breakpoint stop when the debugger is active,
 then calls the original function."
-  (lambda (&rest args)
-    (if (and *dap-debugger-active* *dap-stopped-callback*)
-        (progn
-          (dap-stop :breakpoint nil)
-          (apply fn-sym args))
-        (apply fn-sym args))))
+  (lambda (original &rest args)
+    (let ((client *debug-client*))
+      (when (and client (not *in-debugger*)
+                 (not (eq sb-thread:*current-thread* (debug-client-reader client))))
+        ;; Encapsulation runs before the callee has a physical frame.
+        (dap-stop :breakpoint nil
+                  (make-live-frame :id (handle-id) :name fn-sym
+                                   :arguments
+                                   (loop for value in args for i from 0
+                                         collect (cons (format nil "ARG~D" i) value))))))
+    (apply original args)))
+
+(defun breakable-p (symbol)
+  (and symbol (fboundp symbol) (not (macro-function symbol))
+       (not (special-operator-p symbol))
+       (not (eq (symbol-package symbol) (find-package :sextant)))
+       (not (sb-ext:package-locked-p (symbol-package symbol)))))
 
 (defun install-line-breakpoint (file-path line)
   "Install a breakpoint at FILE-PATH:LINE by encapsulating the
 enclosing function. Returns T if a breakpoint was installed, NIL
 if no enclosing function was found."
   (let ((fn-sym (find-function-for-breakpoint file-path line)))
-    (when (and fn-sym (fboundp fn-sym))
+    (when (breakable-p fn-sym)
       (let ((key (cons file-path line)))
         ;; Don't double-install on the same function
         (unless (gethash key *dap-installed-bp-symbols*)
@@ -158,7 +248,7 @@ if no enclosing function was found."
   "Install a function breakpoint on the function named FN-NAME (string).
 Returns T if installed, NIL if the function was not found."
   (multiple-value-bind (sym) (find-symbol-in-packages fn-name)
-    (when (and sym (fboundp sym))
+    (when (breakable-p sym)
       (unless (gethash fn-name *dap-installed-fn-bps*)
         (handler-case
             (progn
@@ -239,165 +329,3 @@ debugger was not active when they were set)."
              (declare (ignore dummy))
              (install-function-breakpoint fn-name))
            *dap-function-breakpoints*))
-
-;;; --- Stack Frame Capture ---
-
-(defun code-location-to-line (location)
-  "Extract a 1-based line number from an SBCL code-location.
-Uses the debug-source start-positions array to find the character
-offset of the enclosing toplevel form, then counts newlines in the
-source file to convert that to a line number.
-Returns 0 if the line cannot be determined."
-  (handler-case
-      (let* ((source (sb-di:code-location-debug-source location))
-             (namestring (sb-di:debug-source-namestring source))
-             (tlo (sb-di:code-location-toplevel-form-offset location))
-             (start-positions (sb-di:debug-source-start-positions source)))
-        (when (and namestring start-positions
-                   (integerp tlo)
-                   (< tlo (length start-positions)))
-          (let ((char-offset (aref start-positions tlo)))
-            (handler-case
-                (with-open-file (s namestring :direction :input
-                                        :if-does-not-exist nil)
-                  (if s
-                      (let ((content (make-string
-                                      (min char-offset (file-length s)))))
-                        (read-sequence content s)
-                        (1+ (count #\Newline content)))
-                      0))
-              (error () 0)))))
-    (error () 0)))
-
-(defun capture-stack-frames ()
-  "Capture the current backtrace as a list of frame info alists.
-Each entry: (:name :file :line :column :frame-index)"
-  (let ((frames nil)
-        (index 0))
-    (handler-case
-        (sb-debug:map-backtrace
-         (lambda (frame)
-           (let* ((debug-fun (handler-case
-                                 (sb-di:frame-debug-fun frame)
-                               (error () nil)))
-                  (name (if debug-fun
-                            (handler-case
-                                (sb-di:debug-fun-name debug-fun)
-                              (error () "unknown"))
-                            "unknown"))
-                  (location (handler-case
-                                (sb-di:frame-code-location frame)
-                              (error () nil)))
-                  (source (when location
-                            (handler-case
-                                (sb-di:code-location-debug-source location)
-                              (error () nil))))
-                  (file (when source
-                          (handler-case
-                              (sb-di:debug-source-namestring source)
-                            (error () nil))))
-                  (line (if location
-                            (code-location-to-line location)
-                            0)))
-             (push (list :name (format nil "~a" name)
-                         :file file
-                         :line line
-                         :column 0
-                         :frame-index index)
-                   frames)
-             (incf index)))
-         :from :current-frame)
-      (error (e)
-        (lsp-log "Error capturing frames: ~a" e)))
-    (nreverse frames)))
-
-(defun get-frame-locals (frame-index)
-  "Get local variables for a stack frame by index.
-Returns list of (:name :value :type)."
-  (or (gethash frame-index *dap-frame-vars-cache*)
-      (let ((vars nil))
-        (handler-case
-            (sb-debug:map-backtrace
-             (lambda (frame)
-               (when (= (sb-di:frame-number frame) frame-index)
-                 (handler-case
-                     (let ((debug-fun (sb-di:frame-debug-fun frame)))
-                       (handler-case
-                           (sb-di:do-debug-fun-vars (var debug-fun)
-                             (handler-case
-                                 (let* ((loc (sb-di:frame-code-location frame))
-                                        (valid (sb-di:debug-var-validity var loc)))
-                                   (when (eq valid :valid)
-                                     (let ((name (sb-di:debug-var-symbol var))
-                                           (value (sb-di:debug-var-value var frame)))
-                                       (push (list :name (format nil "~a" name)
-                                                   :value (format nil "~s" value)
-                                                   :type (format nil "~a" (type-of value)))
-                                             vars))))
-                               (error () nil)))
-                         (error () nil)))
-                   (error () nil))
-                 (return-from get-frame-locals
-                   (setf (gethash frame-index *dap-frame-vars-cache*)
-                         (nreverse vars)))))
-             :from :current-frame)
-          (error (e)
-            (lsp-log "Error getting frame locals: ~a" e)))
-        (setf (gethash frame-index *dap-frame-vars-cache*)
-              (nreverse vars)))))
-
-(defun allocate-var-ref (frame-index scope-type)
-  "Allocate a variable reference ID for a frame/scope pair."
-  (let ((ref *dap-next-var-ref*))
-    (incf *dap-next-var-ref*)
-    (setf (gethash ref *dap-var-ref-map*)
-          (list frame-index scope-type))
-    ref))
-
-(defun get-condition-restarts ()
-  "Get available restarts for the current condition.
-Returns list of (:name :description :index)."
-  (when *dap-current-condition*
-    (let ((restarts (compute-restarts *dap-current-condition*))
-          (result nil)
-          (index 0))
-      (dolist (restart restarts)
-        (push (list :name (format nil "~a" (restart-name restart))
-                    :description (format nil "~a" restart)
-                    :index index)
-              result)
-        (incf index))
-      (nreverse result))))
-
-(defun invoke-restart-by-index (index)
-  "Invoke a restart by its index in the current restart list."
-  (when *dap-current-condition*
-    (let ((restarts (compute-restarts *dap-current-condition*)))
-      (when (< index (length restarts))
-        (invoke-restart (nth index restarts))))))
-
-(defun eval-in-context (expression &key (allow-debugger nil))
-  "Evaluate an expression string in the current debug context.
-When ALLOW-DEBUGGER is true, let errors propagate to the debugger hook."
-  (if allow-debugger
-      ;; Let errors trigger the debugger hook (for REPL eval)
-      (let ((form (read-from-string expression)))
-        (format nil "~s" (eval form)))
-      ;; Catch errors and return as text (for hover eval etc.)
-      (handler-case
-          (let ((form (read-from-string expression)))
-            (format nil "~s" (eval form)))
-        (error (e)
-          (format nil "Error: ~a" e)))))
-
-(defun list-all-threads ()
-  "List all SBCL threads. Returns list of (:id :name)."
-  (let ((threads (sb-thread:list-all-threads))
-        (result nil)
-        (id 1))
-    (dolist (thread threads)
-      (push (list :id id
-                  :name (sb-thread:thread-name thread))
-            result)
-      (incf id))
-    (nreverse result)))

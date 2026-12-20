@@ -59,11 +59,39 @@
    )
   "LSP server capabilities we advertise.")
 
+(defun request-source-context (params)
+  (let* ((uri (json-get (json-get params "textDocument") "uri"))
+         (text (and uri (document-text uri)))
+         (position (json-get params "position")))
+    (when (and text position)
+      (let ((offset (line-col-to-offset text (json-get position "line")
+                                        (json-get position "character"))))
+        (values (sextant.source:package-at text offset) text offset)))))
+
+(defun handle-form-query (params expand)
+  (multiple-value-bind (package text offset) (request-source-context params)
+    (when text
+      (let ((bounds (sextant.source:enclosing-form text offset (eq t (json-get params "topLevel")))))
+        (when bounds
+          (let ((range (sextant.ext:make-range text (car bounds) (cdr bounds))))
+            (if (not expand)
+                (make-json-object "range" range "package" package)
+                (let* ((*package* (or (find-package package) (error "Package ~A is not loaded" package)))
+                       (*standard-output* *error-output*) (*read-eval* nil)
+                       (*print-circle* t) (*print-pretty* t)
+                       (form (read-from-string text t nil :start (car bounds) :end (cdr bounds))))
+                  (multiple-value-bind (value expanded)
+                      (if (eq t (json-get params "once")) (macroexpand-1 form) (macroexpand form))
+                    (make-json-object "range" range "package" package "text" (prin1-to-string value)
+                                      "expanded" (if expanded t :false)))))))))))
+
 (defun handle-request (method id params)
   "Handle an LSP request (expects a response)."
   (lsp-log "Request: ~a id=~a" method id)
   (handler-case
-      (let ((result
+      (let* ((*source-text-cache* (make-hash-table :test #'equal))
+             (*source-package* (when (json-alist-p params) (request-source-context params)))
+             (result
               (cond
                 ((string= method "initialize")
                  (handle-initialize params))
@@ -71,10 +99,16 @@
                  (handle-shutdown))
                 ((string= method "sextant/extensions")
                  (extension-status))
+                ((string= method "sextant/debugEndpoint")
+                 (when *dap-server-socket* (make-json-object "port" *dap-port*)))
+                ((string= method "sextant/formBounds") (handle-form-query params nil))
+                ((string= method "sextant/macroexpand") (handle-form-query params t))
                 ((string= method "sextant/describeExtension")
                  (describe-extension (json-get params "name")))
                 ((string= method "textDocument/hover")
                  (handle-hover params))
+                ((string= method "textDocument/inlineValue")
+                 (handle-inline-values params))
                 ((string= method "textDocument/completion")
                  (handle-completion params))
                 ((string= method "textDocument/definition")
@@ -133,7 +167,8 @@
                  (handle-system-diagnostics params))
                 (t
                  (lsp-log "Unhandled request: ~a" method)
-                 nil))))
+                 (return-from handle-request
+                   (make-error-response id -32601 "Method not found"))))))
         (make-response id result))
     (error (e)
       (lsp-log "Handler error for ~a: ~a" method e)
@@ -162,11 +197,15 @@
   (let* ((capabilities (copy-tree *server-capabilities*))
          (completion (json-get capabilities "completionProvider"))
          (triggers (assoc "triggerCharacters" completion :test #'equal)))
+    (when (assoc "inlineValue" (json-get (json-get params "capabilities") "textDocument")
+                 :test #'equal)
+      (push (cons "inlineValueProvider" t) capabilities))
     (dolist (trigger (extension-results 'sextant.ext:completion-triggers))
       (when (and (stringp trigger) (= 1 (length trigger)))
         (pushnew trigger (cdr triggers) :test #'equal)))
     (make-json-object
-     "capabilities" capabilities
+     "capabilities" (acons "experimental" (make-json-object "sextant" (make-json-object "version" 1))
+                           capabilities)
      "serverInfo" (make-json-object "name" "Sextant" "version" "0.4.0"))))
 
 ;;; --- Shutdown ---
@@ -1226,7 +1265,7 @@ Returns (start . end) character offsets, or NIL."
 (defun uri-to-pathname (uri)
   "Convert a file:// URI to a pathname."
   (when (and uri (>= (length uri) 7) (string= (subseq uri 0 7) "file://"))
-    (pathname (subseq uri 7))))
+    (uiop:parse-native-namestring (uri-to-path uri))))
 
 (defun handle-compile-and-load-file (params)
   "Handle sextant/compileAndLoadFile - compile and load the file in the live image."
@@ -1324,7 +1363,12 @@ Returns (start . end) character offsets, or NIL."
       (remhash uri *pending-diagnostics*)
       (document-close uri)
       (publish-diagnostics uri nil))
-    (extensions-update uri nil)))
+    (extensions-update uri nil)
+    ;; Never navigate back to declarations that only existed in an unsaved buffer.
+    (let ((file (uri-to-path uri)))
+      (bt:with-lock-held (*index-lock*) (remove-file-from-index file))
+      (when (and (gethash file *indexed-files*) (probe-file file))
+        (index-file file)))))
 
 ;;; ============================================================
 ;;; Snippet Completions for Common CL Macros
@@ -1394,8 +1438,7 @@ Returns a string of defmethod skeletons, or NIL."
             (dolist (m methods)
               (let* ((specializers (sb-mop:method-specializers m))
                      (qualifiers (sb-mop:method-qualifiers m))
-                     (lambda-list (sb-mop:method-lambda-list m))
-                     ;; Build placeholder args from lambda list
+                     ;; Build placeholder args from specializers.
                      (args (mapcar (lambda (spec)
                                      (if (eq spec (find-class 't))
                                          '_
@@ -1409,7 +1452,6 @@ Returns a string of defmethod skeletons, or NIL."
 
 (defun method-stub-code-action (uri text line col)
   "Return an 'implement method stubs' code action if cursor is on a defgeneric."
-  (declare (ignore col))
   (let ((line-text (if (> line 0)
                         (let ((lines (uiop:split-string text :separator '(#\Newline))))
                           (if (< line (length lines)) (nth line lines) ""))

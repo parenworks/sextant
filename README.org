@@ -1,10 +1,11 @@
-#+TITLE: Sextant - A Common Lisp Language Server
+#+TITLE: Sextant - Common Lisp Language Intelligence and Debugging
 #+AUTHOR: Glenn Thompson
 #+OPTIONS: toc:2
 
 * Sextant
 
-A Language Server Protocol (LSP) implementation for Common Lisp, written in Common Lisp.
+Editor-independent Common Lisp navigation, interactive debugging and live
+object inspection, written in Common Lisp for SBCL.
 
 Sextant runs as an SBCL process that speaks LSP over stdio. It queries its own running
 Lisp image for symbol information. The core understands Common Lisp. Optional
@@ -13,6 +14,10 @@ language. The same LSP connection provides navigation, completion and
 diagnostics in the same buffer, even when a form mixes several libraries.
 
 ** One server, project-specific intelligence
+
+Sextant is editor-independent. Use standard LSP for editing and the
+Debug Adapter Protocol (DAP) for runtime inspection. Neither requires
+Emacs or SLY. See [[file:docs/EDITOR-INDEPENDENCE.org][protocol strategy and comparison with Alive-LSP]].
 
 [[file:docs/EXTENSIONS.org][Write your own provider]] or try the seven providers in [[file:extensions/][extensions/]].
 They are independent of the editor. [[file:emacs/sextant.el][The Emacs manager]] adds per-project
@@ -84,6 +89,20 @@ make results incomplete. See [[file:docs/EXTENSIONS.org][the guide]] for limitat
 
 - [[http://www.sbcl.org/][SBCL]]
 - [[https://www.quicklisp.org/][Quicklisp]] (for build-time dependencies)
+
+** Try the debugger
+
+Build Sextant, then launch [[file:tests/debug-fixture.lisp][the failing project fixture]] with the DAP
+adapter command =sextant --dap=. Select =FIXTURE-FAILURE=. Expand
+=PROJECT -> ITEMS -> [1]= in Locals, check =WEIGHT= against the Condition
+scope, and evaluate =(+ issues 1)= in the debug console. The result is 13.
+Type =:restarts= to see the application's available recovery operations.
+
+See [[file:docs/DEBUGGING.org][debugging and tracing]] for Emacs/Dape, Neovim/nvim-dap, Vim/Vimspector,
+VS Code, attaching to an existing image, safety, and the protocol reference.
+The LSP process no longer opens TCP port 6009 by default. For the old
+shared-image configuration explicitly pass =--dap-port 6009= on a trusted,
+single-user machine.
 
 ** Building
 

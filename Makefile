@@ -12,7 +12,8 @@ test:
 	@set -eu; dir=$$(mktemp -d); \
 	  trap 'rm -f "$$dir/sextant"; rmdir "$$dir"' EXIT; \
 	  $(MAKE) build OUTPUT="$$dir/sextant"; \
-	  python3 tests/modules.py "$$dir/sextant"
+	  python3 -B tests/modules.py "$$dir/sextant"; \
+	  timeout 45 python3 -B tests/debug.py "$$dir/sextant"
 	sbcl --non-interactive \
 		--eval '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
 		--eval '(push (truename "./") asdf:*central-registry*)' \

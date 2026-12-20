@@ -3,3 +3,7 @@
   :license "MIT"
   :depends-on ("sextant/extensions")
   :components ((:file "kairos")))
+
+(asdf:defsystem "sextant-kairos/runtime"
+  :depends-on ("sextant/runtime" "kairos")
+  :components ((:file "runtime")))

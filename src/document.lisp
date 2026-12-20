@@ -12,7 +12,20 @@
   "Convert a file:// URI to a filesystem path."
   (if (and (>= (length uri) 7)
            (string= "file://" (subseq uri 0 7)))
-      (subseq uri 7)
+      (let ((bytes (make-array (length uri) :element-type '(unsigned-byte 8)
+                                            :fill-pointer 0 :adjustable t)))
+        (loop for i from 7 below (length uri)
+              for char = (char uri i) do
+          (cond ((and (char= char #\%) (< (+ i 2) (length uri))
+                      (digit-char-p (char uri (1+ i)) 16)
+                      (digit-char-p (char uri (+ i 2)) 16))
+                 (vector-push-extend (parse-integer uri :start (1+ i) :end (+ i 3) :radix 16)
+                                     bytes)
+                 (incf i 2))
+                ((< (char-code char) 128) (vector-push-extend (char-code char) bytes))
+                (t (loop for byte across (babel:string-to-octets (string char) :encoding :utf-8)
+                         do (vector-push-extend byte bytes)))))
+        (babel:octets-to-string bytes :encoding :utf-8))
       uri))
 
 (defun path-to-uri (path)
@@ -20,7 +33,13 @@
   (if (and (>= (length path) 7)
            (string= "file://" (subseq path 0 7)))
       path
-      (concatenate 'string "file://" path)))
+      (with-output-to-string (out)
+        (write-string "file://" out)
+        (loop for byte across (babel:string-to-octets path :encoding :utf-8)
+              for char = (code-char byte)
+              do (if (and (< byte 128) (or (alphanumericp char) (find char "/-._~:")))
+                     (write-char char out)
+                     (format out "%~2,'0X" byte))))))
 
 (defun document-open (uri text)
   "Register an opened document."

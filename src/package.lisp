@@ -22,5 +22,11 @@
   (:use :cl :sextant.ext)
   (:export #:nodes #:node-at #:form-p #:closed-p #:children #:parent
            #:start #:end #:word #:literal #:head #:argument #:option #:inside
+           #:package-at #:enclosing-form
            #:span #:location #:hover #:choices #:issue #:contains-offset-p
            #:indexed-extension #:index-document #:workspace-records))
+
+(defpackage :sextant.runtime
+  (:use :cl)
+  (:export #:start #:stop #:with-debugging #:pause #:attached-p
+           #:inspect-fields #:register-inspector))

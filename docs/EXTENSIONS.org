@@ -17,8 +17,12 @@ status 2 rather than serving a partially loaded configuration.
 
 The normal compiler diagnostics can execute compile-time code. For
 static checks without automatic buffer compilation, pass =--no-compile=.
-Use =--no-dap= to skip the debugger listener. These are not a sandbox:
+The debugger listener is opt-in (=--dap-port N=); =--no-dap= remains
+accepted for existing launchers. These switches are not a sandbox:
 the existing evaluation and ASDF requests still require trusted clients.
+
+Static providers do not load framework runtime code. See
+[[file:DEBUGGING.org][live object inspection]] for the optional =/runtime= systems.
 
 ** Eglot
 

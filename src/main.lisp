@@ -26,29 +26,35 @@
   "Entry point for the Sextant LSP server."
   (let ((args (uiop:command-line-arguments))
         (log-file (or (uiop:getenv "SEXTANT_LOG") "/tmp/sextant.log"))
-        (dap-port 6009)
+        (dap-port nil)
+        (dap-only nil)
+        (runtime nil)
         (list-p nil))
     (handler-case
         (progn
           ;; Keep the embedded API usable even when the build checkout is absent.
           (asdf:clear-configuration)
           (setf asdf:*central-registry* nil)
-          (dolist (name '("asdf" "sextant/extensions" "alexandria"
+          (dolist (name '("asdf" "sextant/extensions" "sextant/runtime" "alexandria"
                           "bordeaux-threads" "cl-ppcre" "babel"))
             (asdf:register-immutable-system name))
           (loop while args for arg = (pop args) do
             (cond ((equal arg "--module") (load-extension-system (pop args)))
                   ((equal arg "--list-extensions") (setf list-p t))
                   ((equal arg "--no-dap") (setf dap-port nil))
+                  ((equal arg "--dap") (setf dap-only t))
+                  ((equal arg "--dap-port") (setf dap-port (parse-integer (pop args))))
+                  ((equal arg "--connect-runtime") (setf runtime (or (pop args) (error "Missing socket"))))
                   ((equal arg "--no-compile") (setf *compile-diagnostics* nil))
                   ((equal arg "--stdio"))
                   ((equal arg "--help")
-                   (format t "sextant [--stdio] [--no-dap] [--no-compile] [--module /path/system.asd]... [--list-extensions]~%")
+                   (format t "sextant [--stdio | --dap | --connect-runtime SOCKET] [--no-dap | --dap-port N] [--no-compile] [--module /path/system.asd]... [--list-extensions]~%")
                    (return-from main))
                   (t (error "Unknown option ~A (see --help)" arg)))))
       (error (e)
         (format *error-output* "Sextant: ~A~%" e)
         (uiop:quit 2)))
-    (if list-p
-        (format t "~{~A~%~}" (sextant.ext:registered-extensions))
-        (start-server :log-file log-file :dap-port dap-port))))
+    (cond (list-p (format t "~{~A~%~}" (sextant.ext:registered-extensions)))
+          (runtime (bridge-runtime runtime))
+          (dap-only (serve-dap *standard-input* *standard-output*))
+          (t (start-server :log-file log-file :dap-port dap-port)))))

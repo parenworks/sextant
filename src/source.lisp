@@ -37,11 +37,12 @@
       (setf (children current) (nreverse (children current)) current (parent current)))
     (nreverse result)))
 
+(defvar *snapshots* (make-hash-table :test 'eq :weakness :key :synchronized t))
+
 (defun nodes (text)
-  "Share a parsed snapshot among providers during one dispatch."
-  (unless (eq (car sextant::*source-cache*) text)
-    (setf sextant::*source-cache* (cons text (parse-source text))))
-  (cdr sextant::*source-cache*))
+  "Share the immutable parse for the lifetime of this document revision."
+  (or (gethash text *snapshots*)
+      (setf (gethash text *snapshots*) (parse-source text))))
 
 (defun contains-offset-p (node offset)
   (and node (<= (start node) offset (end node))))
@@ -55,6 +56,28 @@
 (defun head (node)
   (let ((first (argument node 0)))
     (when first (word first))))
+
+(defun package-at (text offset)
+  "Resolve ordinary IN-PACKAGE forms without loading or interning source."
+  (loop with name = "COMMON-LISP-USER"
+        for node in (nodes text) while (<= (end node) offset)
+        when (and (null (parent node)) (closed-p node)
+                  (member (head node) '("in-package" "cl:in-package" "common-lisp:in-package")
+                          :test #'equal))
+          do (let* ((arg (argument node 1))
+                    (word (word arg)))
+               (when word
+                 (setf name (or (literal arg) (string-upcase (string-left-trim ":'" word))))))
+        finally (return (let ((package (find-package name)))
+                          (if package (package-name package) name)))))
+
+(defun enclosing-form (text offset &optional top)
+  (let ((node (find-if (lambda (item)
+                         (and (form-p item) (closed-p item)
+                              (or (not top) (null (parent item)))
+                              (contains-offset-p item offset)))
+                       (nodes text) :from-end t)))
+    (when node (cons (start node) (end node)))))
 
 (defun option (node key)
   (second (member key (children node) :key #'word :test #'equal)))

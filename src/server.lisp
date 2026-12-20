@@ -5,7 +5,7 @@
 ;;; Reads messages from stdin, dispatches, writes responses
 ;;; ============================================================
 
-(defun start-server (&key (log-file nil) (dap-port 6009))
+(defun start-server (&key (log-file nil) dap-port)
   "Start the Sextant LSP server on stdio with DAP server on TCP."
   (when log-file
     (setf *lsp-log* (open log-file :direction :output
