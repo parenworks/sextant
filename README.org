@@ -8,7 +8,7 @@ Sextant is an extensible, editor-independent Common Lisp development
 platform providing language intelligence, interactive runtime inspection,
 debugging and framework-aware development through open protocols.
 
-*Sextant 0.5.0* pairs with sextant.nvim 0.1.0 and the Devin / VS Code
+*Sextant 0.5.0* pairs with sextant.nvim 0.1.0 and the VS Code
 extension 0.1.0. Emacs and Vim clients are included. See the
 [[file:CHANGELOG.md][release notes]] and [[file:docs/TOUR.md][screenshot tour]].
 
@@ -127,12 +127,12 @@ make results incomplete. See [[file:docs/EXTENSIONS.org][the guide]] for limitat
 
 Launch [[file:tests/debug-fixture.lisp][the failing project fixture]] using the [[file:docs/FIRST-SESSION.org][editor walkthrough]].
 
-In Emacs/Dape, Neovim/nvim-dap and Devin/VS Code, the [[file:docs/DEBUGGING.org::*Live Trace Inspector][Live Trace Inspector]] shows
+In Emacs/Dape, Neovim/nvim-dap and VS Code, the [[file:docs/DEBUGGING.org::*Live Trace Inspector][Live Trace Inspector]] shows
 the failing expression and its callers together. Expand live values
 without leaving the trace.
 Live frames need no tracing setup. Enable recording before the failure
-to see a tree of earlier calls. Use the Run and Debug tree in Devin or
-VS Code. In Emacs and Neovim, Enter expands snapshots, =^= selects the
+to see a tree of earlier calls. In VS Code, open the Run and Debug view.
+In Emacs and Neovim, Enter expands snapshots, =^= selects the
 parent and =o= opens the recorded definition. A shared object is stronger
 evidence than a matching scalar, but neither proves an assignment.
 For [[file:docs/DEBUGGING.org::*Following asynchronous requests][asynchronous requests]], pass a trace context with queued work. The same
@@ -317,7 +317,7 @@ language-servers = ["sextant"]
 command = "/path/to/sextant"
 #+end_src
 
-** Devin and VS Code Setup
+** VS Code Extension
 
 Install the Sextant extension from the
 [[https://github.com/parenworks/sextant-vscode][sextant-vscode]] repository. Either download the latest

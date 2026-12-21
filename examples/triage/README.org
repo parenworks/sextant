@@ -90,7 +90,7 @@ PUBLISH-PRIORITY writes twice in one transaction. Only the final value
 reaches the effect. The writer has returned by the time a separate
 worker runs IMPORT-PROJECT. Look for =lattice.effect= under the writer,
 with a different thread ID and a handoff delay. The worker's live stack
-contains RESCORE, not the writer. In Devin/VS Code expand *Recorded calls*
+contains RESCORE, not the writer. In VS Code expand *Recorded calls*
 under *Sextant: Live Trace*. In Emacs or Neovim use =^= on IMPORT-PROJECT.
 Choose USE-NORMAL-PRIORITY on the stopped worker and check the score is 3.
 Use =:trace --arguments= triage::publish-priority triage::import-project=
