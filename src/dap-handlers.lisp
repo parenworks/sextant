@@ -170,6 +170,15 @@
       (lambda ()
         (sb-debug:unwind-to-frame-and-call raw (lambda () (apply (fdefinition name) args)))))))
 
+(defun console-restart (expression)
+  ;; Parse data before releasing the stop. Never evaluate forms to obtain arguments.
+  (cl-ppcre:register-groups-bind (index arguments)
+      ("^:r(?:estart)? +([0-9]+)(?: +(\\[.*\\]))? *\\z" expression)
+    (return-from console-restart
+      (make-json-object "index" (parse-integer index)
+                        "arguments" (when arguments (json-parse arguments :require-end t)))))
+  (error "Use :restart N or :restart N [arg, ...] with a JSON array"))
+
 (defun request-in-stop (stop cmd args)
   (let ((id (json-get args "frameId")) (condition (suspension-condition stop)))
     (cond
@@ -210,13 +219,13 @@
            ((and (equal (json-get args "context") "repl") (equal expr ":restarts"))
             (make-json-object "result" (with-output-to-string (out)
                                          (loop for r in (suspension-restarts stop) for i from 0
-                                               do (format out "~D: ~A~%" i r)))
+                                               do (format out "~D: ~A - ~A~%" i (or (restart-name r) "anonymous") r)))
                               "variablesReference" 0))
            ((and (equal (json-get args "context") "repl")
-                 (cl-ppcre:scan "^:r(?:estart)? +[0-9]+$" expr))
+                 (cl-ppcre:scan "^:r(?:estart)?(?: |$)" expr))
+            (when id (get-live-frame stop id))
             (multiple-value-bind (body action)
-                (request-in-stop stop "sextant/invokeRestart"
-                                 (make-json-object "index" (parse-integer expr :start (position #\Space expr))))
+                (request-in-stop stop "sextant/invokeRestart" (console-restart expr))
               (declare (ignore body))
               (values (make-json-object "result" "Restart requested" "variablesReference" 0) action)))
            (t (evaluate-in-stop stop (get-live-frame stop id) args)))))

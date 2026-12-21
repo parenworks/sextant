@@ -103,7 +103,7 @@
 
 ;;; --- JSON Reading ---
 
-(defun json-parse (string)
+(defun json-parse (string &key require-end)
   "Parse a JSON STRING into Lisp objects.
 Objects become alists, arrays become lists, strings stay strings,
 numbers become numbers, true->T, false->:FALSE, null->NIL."
@@ -206,7 +206,10 @@ numbers become numbers, true->T, false->:FALSE, null->NIL."
                (error "JSON parse error: expected ~a at ~d" expected pos))
              (incf pos elen)
              value)))
-      (read-value))))
+      (prog1 (read-value)
+        (when require-end
+          (skip-ws)
+          (unless (= pos len) (error "Unexpected data after JSON value")))))))
 
 ;;; --- Helpers ---
 

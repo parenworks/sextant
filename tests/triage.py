@@ -60,14 +60,20 @@ def check_edits(filename, mistakes, *options):
         lsp.lsp("exit", notify=True)
 
 
-def check_import(restart, expected):
-    with subprocess.Popen([*RUN, "--end-toplevel-options", "--debug"],
+def check_import(restart, expected, deferred=False):
+    command = [*RUN, "--end-toplevel-options", "--debug"]
+    if deferred:
+        command.append("--async")
+    with subprocess.Popen(command,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as app:
         try:
             path = next(line.split()[1] for line in app.stdout if line.startswith("Socket: "))
             with process("--connect-runtime", path) as dap:
                 start(dap, launch=False)
-                dap.dap("sextant/setTrace", functions=["triage::priority-weight"])
+                functions = ["triage::priority-weight"]
+                if deferred:
+                    functions.extend(["triage::publish-priority", "triage::import-project"])
+                dap.dap("sextant/setTrace", functions=functions)
                 app.stdin.write("\n")
                 app.stdin.flush()
                 event = dap.event("stopped")
@@ -83,12 +89,27 @@ def check_import(restart, expected):
                 assert top["expression"] == "(* issues weight)" and top["id"] == fid, top
                 assert "HANDLE-ACTION" in action["name"] and action["expression"].startswith("(rescore "), action
                 assert caller["name"] == "IMPORT-PROJECT" and caller["expression"].startswith("(fx:handle-action "), caller
-                assert [e["values"] for e in trace["events"]] == [[":URGENT"], ["NIL"]]
-                lookup, = trace["calls"]
+                if deferred:
+                    writer, importer, lookup = trace["calls"]
+                    assert writer["status"] == "return" and writer["threadId"] != tid
+                    assert writer["function"] == "TRIAGE::PUBLISH-PRIORITY"
+                    assert importer["threadId"] == tid and importer["parentId"] == writer["callId"]
+                    assert importer["boundary"] == "lattice.effect" and importer["handoff"]
+                    assert importer["handoffDelayUs"] >= 0 and "boundary" not in lookup
+                    assert lookup["parentId"] == importer["callId"]
+                    assert all(c["requestId"] == trace["requestId"] for c in trace["calls"])
+                    assert dap.dap("sextant/traceTree", requestId=trace["requestId"])["calls"] == trace["calls"]
+                    print("PASS settled Lattice effect linked to returned writer on another thread")
+                else:
+                    assert [e["values"] for e in trace["events"]] == [[":URGENT"], ["NIL"]]
+                    lookup, = trace["calls"]
                 assert lookup["function"] == "TRIAGE::PRIORITY-WEIGHT"
                 assert Path(lookup["definition"]["path"]) == APP / "score.lisp"
                 bindings = {b["name"]: b for b in top["bindings"]}
-                board_link, = bindings["BOARD"]["matches"]
+                board_link, = [m for m in bindings["BOARD"]["matches"] if m["role"] == "binding"]
+                if deferred:
+                    assert any(m.get("callId") == importer["callId"] and m["evidence"] == "sameObject"
+                               for m in bindings["BOARD"]["matches"])
                 assert board_link["evidence"] == "sameObject" and board_link["frameId"] == action["id"]
                 for name, role in (("WEIGHT", "return"), ("LABEL", "argument")):
                     link, = [m for m in bindings[name]["matches"] if m["role"] == role]
@@ -108,7 +129,8 @@ def check_import(restart, expected):
                 assert board["Component ID"]["value"] == '"triage"', board
                 cell = variables(dap, board["SCORE-CELL%"]["variablesReference"])
                 assert cell["Cached value"]["value"] == "6", cell
-                call, result = dap.dap("sextant/trace", threadId=tid)["events"]
+                call, result = [e for e in dap.dap("sextant/trace", threadId=tid)["events"]
+                                if e["callId"] == lookup["callId"]]
                 assert call["values"] == [":URGENT"] and result["values"] == ["NIL"]
                 assert dap.dap("evaluate", frameId=fid, context="repl",
                                expression="(* issues (priority-weight :critical))")["result"] == "12"
@@ -138,3 +160,4 @@ if __name__ == "__main__":
                 "--no-compile", "--module", str(ROOT / "extensions/fluxion/sextant-fluxion.asd"))
     check_import("USE-NORMAL-PRIORITY", 3)
     check_import("KEEP-PREVIOUS-SCORE", 6)
+    check_import("USE-NORMAL-PRIORITY", 3, deferred=True)

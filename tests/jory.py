@@ -74,7 +74,7 @@ def inspect_callback(dap):
     assert any(c["function"] == "JORY::PARSE-MIME" for c in calls)
     assert all(not c["arguments"] and not c["returns"] for c in calls)
     restart = next(r for r in trace["restarts"] if r["name"] == "ACCEPT-ABSENT")
-    dap.dap("sextant/invokeRestart", frameId=top["id"], index=restart["index"])
+    dap.dap("evaluate", frameId=top["id"], context="repl", expression=f":restart {restart['index']}")
     dap.event("continued")
     print("PASS delayed consumer linked to completed Jory SEND-LITERAL on another thread, no snapshots")
 

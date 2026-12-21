@@ -29,5 +29,5 @@
 (defpackage :sextant.runtime
   (:use :cl)
   (:export #:start #:stop #:with-debugging #:pause #:attached-p
-           #:with-trace-request #:capture-trace-context #:with-trace-context
+           #:with-trace-request #:capture-trace-context #:with-trace-context #:trace-callback
            #:inspect-fields #:register-inspector #:register-binding-form))

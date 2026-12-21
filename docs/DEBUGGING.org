@@ -17,8 +17,13 @@ Hover and watch only read an unambiguous local by name. They never run
 arbitrary source expressions.
 
 Continue lets the original condition proceed; it does not repair the value.
-For this example, use the Lisp restart =USE-WEIGHT= with the single argument
-3 via the restart request below. The program prints =Recovered: 36=.
+For this example, enter =:restarts= in the debugger console and find
+=USE-WEIGHT=. If its index is 0, enter =:restart 0 [3]= to supply the
+single argument 3. The program prints =Recovered: 36=. Use the displayed
+index, not a number remembered from another stop. The optional argument
+list is a JSON array, not Lisp expressions. Use =:restart N= for a restart
+that takes no arguments. Confirm the expected types and arity first:
+invoking a restart transfers control out of the debugger.
 =restartFrame= is different: it unwinds and re-enters a supported SBCL
 frame with its original arguments and the current function definition.
 This can repeat effects. It is not time travel or process restart.
@@ -39,7 +44,7 @@ This can repeat effects. It is not time travel or process restart.
   =:SextantEval (+ issues 1)=. Use the variables tree, not inline overlays.
   For vim-lsp, register a server with =cmd= returning =['sextant', '--stdio']=
   and =allowlist= set to =['lisp']=.
-- VS Code: use [[https://github.com/parenworks/sextant-vscode][sextant-vscode]], set =sextant.serverPath= if needed and use
+- Devin and VS Code: use [[https://github.com/parenworks/sextant-vscode][sextant-vscode]], set =sextant.serverPath= if needed and use
   Run and Debug with type =sextant=. Use =request: launch= with =program=
   or =request: attach= with =socket=. Enable =debug.inlineValues= for annotations.
 
@@ -56,9 +61,13 @@ You do not need to trace functions ahead of time to see these live frames.
   the next button. Set =sextant-trace-auto-show= to nil for manual use.
 - Neovim: =:SextantTrace= focuses the panel. Set =live_trace = false= in
   the plugin setup for manual use. The panel needs Neovim 0.10 or newer.
-- Press Enter on a frame heading to select it for source navigation and
+- In those two clients, press Enter on a frame heading to select it for source navigation and
   evaluation. Press Enter on =[+]= to expand a value, or =[-]= to collapse.
   Press =g= to fetch fresh values and =q= to close without resuming.
+- Devin and VS Code: in Run and Debug, expand *Sextant: Live Trace* or
+  run =Sextant: Show Live Trace=. Select the evaluation frame in Call
+  Stack. Click a frame or call name to open source; use its disclosure
+  arrow to expand values or nested calls. Refresh from the view toolbar.
 - Expand Condition for a type error's datum and expected type, an unbound
   slot and its instance, an unbound variable or undefined function name,
   arithmetic operands and operation, or a file error's pathname.
@@ -72,7 +81,7 @@ text. Locals are snapshots of bindings at inspection time; referenced
 objects can still change on other threads. Resuming expires their handles.
 Recorded calls are opt-in summaries, not expandable live frames. The
 indentation shows nesting between traced functions, skipping untraced
-helpers. Press Enter on a recorded row to show or hide its start time,
+helpers. In Emacs and Neovim, press Enter on a recorded row to show or hide its start time,
 definition and selected argument/return snapshots. Press =^= for its
 recorded parent or =o= for the definition without selecting a different
 live frame. Source links refer to the definition when tracing began,
@@ -195,7 +204,8 @@ request. Capture inside the submitting call, before enqueueing:
 
 Here =enqueue= is the application's scheduler. Pass the token explicitly
 at each hop, including callbacks on the same event loop. The token holds
-only the recording identity and IDs, not the job, stack, thread or log.
+only the recording identity, IDs, capture time and optional boundary
+label, not the job, stack, thread or log.
 It can be shared by several callbacks. Dynamic bindings are restored on
 return and non-local exit. Capture returns NIL without an active traced
 request. A NIL token, or one invalidated by trace replacement, =:untrace=
@@ -211,6 +221,34 @@ thread supplies live frames and restarts. Other threads supply recorded
 events, never live handles. The 256-event ring is shared by all requests.
 This is in-process correlation, not automatic queue instrumentation or a
 cross-process trace. A request filter is not an access control boundary.
+
+** Framework schedulers
+
+Load =sextant-lattice/runtime= in the application image. For an existing
+Lattice effect, decorate its scheduler once:
+
+#+begin_src lisp
+(fluxion.cells:make-effect
+ (list priority) #'apply-priority
+ :owner owner
+ :scheduler (sextant.lattice:effect-scheduler #'enqueue))
+#+end_src
+
+Wrap each incoming request with =sextant.runtime:with-trace-request= and
+use =sextant.runtime:with-debugging= around the worker's job invocation
+if it should stop on errors. Lattice calls the scheduler after settling
+the transaction and unlocking the graph. The adapter wraps the original
+job, so graph selection, coalescing and cancellation remain Lattice's
+responsibility. It does not intercept cell writes or trace every watcher.
+See [[file:../examples/triage/effects.lisp][the runnable example]] and [[file:../examples/triage/README.org][Triage instructions]].
+
+For another callback-based framework, pass
+=(sextant.runtime:trace-callback job :boundary "my-framework.job")= to
+its scheduler at submission. The wrapper forwards positional arguments,
+multiple values and non-local exits. It retains the callback as long as
+the scheduler retains the wrapper. Use a static label of 1 to 48 letters,
+digits, periods, hyphens or underscores, never a user or message ID.
+The label and timing are metadata even when value snapshots are off.
 
 * Offline Jory exercise
 
@@ -302,6 +340,10 @@ Scoped events and rows include =requestId= and, on the first traced
 level under a restored context, =handoff: true=. To include all workers
 in =sextant/trace= or =sextant/traceTree= pass only =requestId=. If both
 filters are set they must both match.
+On handoff, =boundary= is the optional framework label. =handoffDelayUs=
+measures monotonic time from token capture to context restoration, not to
+the first traced call. Multiple top-level calls in one callback share the
+same delay. This includes scheduling overhead, not just time in a queue.
 Use =sextant/trace=, =sextant/traceTree= or =sextant/restarts=
 for the full available lists. No source forms are evaluated by this request.
 

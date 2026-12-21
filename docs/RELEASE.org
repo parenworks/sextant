@@ -1,0 +1,61 @@
+#+title: Sextant 0.5 release checks
+
+This is a candidate checklist, not a release announcement. The target is
+a repeatable edit, inspect, trace and recover workflow on SBCL. It does
+not require instrumenting Valis, connecting to a mail server or replaying
+arbitrary program state.
+
+* First check from an independent checkout
+
+Use Linux, SBCL with Quicklisp loaded, GNU Make and Python 3. From the
+unpacked Sextant source root, with the Lisp dependencies available:
+
+#+begin_src sh
+make test
+make build
+#+end_src
+
+Point the editor at the resulting =sextant= executable. Use the client
+from the same release set. Follow [[file:DEBUGGING.org::*The shortest path to a useful stop][the standalone debugger exercise]].
+
+1. Launch =tests/debug-fixture.lisp= with the Lisp errors filter enabled.
+   Do not run this file as a standalone script. Its type error is intentional.
+2. At FIXTURE-FAILURE, find WEIGHT = NIL and ISSUES = 12. Can you see
+   the callers and expand PROJECT without inspecting each frame by hand?
+3. In the Debug Console, evaluate =(+ issues 1)= in that frame. Expect 13.
+4. Enter =:restarts=. Use =:restart N [3]= with the displayed USE-WEIGHT
+   index. Expect =Recovered: 36= and no remaining live object handles.
+
+This check needs neither Jory nor Fluxion. If a step fails, report the
+editor and version, Sextant revision, SBCL version, step and expected vs
+observed result. Do not include private application data or trace dumps.
+
+* Integration checks
+
+- =SEXTANT_TEST_FRAMEWORKS=1 make test= adds Kairos, Fluxion and Lattice
+  object views, effect coalescing, reversed delivery and owner disposal.
+- =make test-triage= exercises [[file:../examples/triage/README.org][Project Triage]]. In the deferred case the
+  writer has already returned, the worker has the same request ID and the
+  inspector labels the handoff =lattice.effect=. Recovery renders 3.
+- =make test-jory= is optional and requires compatible Jory FETCH and
+  C3PO IMAP contract 4 systems. See [[file:DEBUGGING.org::*Offline Jory exercise][the synthetic session exercise]] for
+  paths and known revisions. In the deferred case follow CONSUME-SECTION
+  to the completed SEND-LITERAL. ACCEPT-ABSENT must finish without a
+  listener, credentials or a live mailbox. The consumer is the faulty code.
+- Run =make test-emacs= after building and the [[file:DEBUGGING.org::*Reproduction][headless editor tests]].
+  Test the VSIX contents in a disposable extension host using the
+  extension's =test/modules.js= and =test/trace.js=.
+
+* Before publishing
+
+1. Check known issues in =TODO.md= against the candidate. Fix blockers
+   and document remaining limitations. Confirm dependencies and exact
+   revisions independently of the developer's local builds.
+2. Align the ASDF and LSP server versions. Align the VS Code manifest,
+   lockfile and VSIX version. Record compatible editor and server revisions.
+3. Rebuild from the exact candidate sources and test the extracted
+   archives. Repeat the standalone check with a new editor profile and
+   no separately installed Sextant. Verify release notes and checksums.
+4. Publish the coordinated server, editor sources and VSIX. Verify the
+   download links and version reports before sending the first check to
+   testers. The optional mail exercise must not be their only entry point.

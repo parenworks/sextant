@@ -25,9 +25,11 @@
 ;; A delayed callback must not keep the recording, live frame or thread alive.
 (defstruct trace-context
   (generation nil :read-only t) (request nil :read-only t)
-  (parent nil :read-only t) (handoff nil :read-only t))
+  (parent nil :read-only t) (captured-us nil :read-only t)
+  (boundary nil :read-only t))
 
 (defvar *trace-context* nil)
+(defvar *handoff-delay-us* nil)
 
 (defun trace-request-id (log)
   (when (and log *trace-context*
@@ -41,24 +43,39 @@
 
 (defmacro sextant.runtime:with-trace-request (() &body body)
   "Give BODY a fresh logical request when tracing is enabled, even on a reused worker."
-  `(let ((*trace-context* (new-trace-request)) (*parent-call* nil))
+  `(let ((*trace-context* (new-trace-request)) (*parent-call* nil) (*handoff-delay-us* nil))
      ,@body))
 
 (defun trace-parent (log)
   (cond ((eq log (car *parent-call*)) (cdr *parent-call*))
         ((trace-request-id log) (trace-context-parent *trace-context*))))
 
-(defun sextant.runtime:capture-trace-context ()
-  "Capture the current request and nearest traced caller, or NIL outside a request."
+(defun sextant.runtime:capture-trace-context (&key boundary)
+  "Capture the current request and nearest traced caller. BOUNDARY is a static adapter label."
   (let* ((log *trace-log*) (request (trace-request-id log)))
     (when request
+      (when boundary
+        (unless (and (stringp boundary) (<= 1 (length boundary) 48)
+                     (every (lambda (c) (or (alphanumericp c) (find c "._-"))) boundary))
+          (error "Expected a short framework boundary name")))
       (make-trace-context :generation (trace-log-generation log) :request request
-                          :parent (trace-parent log) :handoff t))))
+                          :parent (trace-parent log) :captured-us (monotonic-us)
+                          :boundary (when boundary (copy-seq boundary))))))
 
 (defmacro sextant.runtime:with-trace-context ((context) &body body)
   "Run a callback with CONTEXT. A missing or expired token cannot inherit another request."
-  `(let ((*trace-context* ,context) (*parent-call* nil))
+  `(let* ((*trace-context* ,context) (*parent-call* nil)
+          ;; Measure at callback entry, not at the first selected function.
+          (*handoff-delay-us* (when (trace-request-id *trace-log*)
+                                (- (monotonic-us) (trace-context-captured-us *trace-context*)))))
      ,@body))
+
+(defun sextant.runtime:trace-callback (function &key boundary)
+  "Wrap FUNCTION at submission, preserving its arguments, values and non-local exits."
+  (let ((context (sextant.runtime:capture-trace-context :boundary boundary)))
+    (lambda (&rest args)
+      (sextant.runtime:with-trace-context (context)
+        (apply function args)))))
 
 (defun trace-label (value)
   (let ((s (handler-case (value-preview value) (error () "?"))))
@@ -99,7 +116,11 @@
         (when source (push (cons "definition" source) event))
         (when (trace-request-id log)
           (push (cons "requestId" (trace-context-request *trace-context*)) event)
-          (when handoff (push (cons "handoff" t) event)))
+          (when handoff
+            (push (cons "handoff" t) event)
+            (push (cons "handoffDelayUs" *handoff-delay-us*) event)
+            (when (trace-context-boundary *trace-context*)
+              (push (cons "boundary" (trace-context-boundary *trace-context*)) event))))
         (when call (push (cons "durationUs" (- now start)) event))
         (setf (aref ring (mod i (length ring)))
               (make-trace-record :event event :witnesses (nreverse witnesses)))
@@ -115,8 +136,7 @@
           (let* ((start (trace-time-us log))
                  ;; A function can still be running when the trace is replaced.
                  (parent (trace-parent log))
-                 (handoff (and (null *parent-call*) *trace-context*
-                               (trace-context-handoff *trace-context*)))
+                 (handoff (and (null *parent-call*) *handoff-delay-us*))
                  (id (record-trace log name source "call" args arguments start parent handoff))
                  (*parent-call* (cons log id))
                  (normal nil))
@@ -240,7 +260,9 @@ An evicted parent or entry is marked, never reconstructed by guessing."
           (when (json-get event "definition")
             (push (cons "definition" (json-get event "definition")) row))
           (when request (push (cons "requestId" request) row))
-          (when (json-get event "handoff") (push (cons "handoff" t) row))
+          (dolist (key '("handoff" "handoffDelayUs" "boundary"))
+            (let ((field (assoc key event :test #'equal)))
+              (when field (push field row))))
           (unless entering (push (cons "entryMissing" t) row))
           (setf (gethash id by-id) row)
           (if parent (push id (gethash parent children)) (push id roots)))
@@ -284,8 +306,9 @@ An evicted parent or entry is marked, never reconstructed by guessing."
                         (trace-records)))
       (let* ((event (trace-record-event record))
              (labels (json-get event "values")))
-        (format stream "~D [~D] ~@[request ~D ~]~:[~;handoff ~]#~D ~A ~A ~{~A~^, ~}~%"
+        (format stream "~D [~D] ~@[request ~D ~]~:[~;handoff ~]~@[~A ~]~@[~D us ~]#~D ~A ~A ~{~A~^, ~}~%"
                 (json-get event "seq") (json-get event "threadId")
                 (json-get event "requestId") (json-get event "handoff")
+                (json-get event "boundary") (json-get event "handoffDelayUs")
                 (json-get event "callId") (json-get event "kind")
                 (json-get event "function") (when (listp labels) labels))))))

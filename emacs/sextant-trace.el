@@ -135,8 +135,12 @@
              (mapconcat (lambda (item) (concat " " (plist-get item :value))) (plist-get call :returns) "")
              (if duration (format "  %d us" duration) "")
              (if (plist-get call :requestId)
-                 (format "  [%sthread %d]" (if (plist-get call :handoff) "handoff to " "")
-                         (plist-get call :threadId)) "")
+                 (format "  [%s%sthread %d%s]"
+                         (if-let* ((name (plist-get call :boundary))) (concat name " ") "")
+                         (if (plist-get call :handoff) "handoff to " "")
+                         (plist-get call :threadId)
+                         (if-let* ((delay (plist-get call :handoffDelayUs)))
+                             (format ", delay %d us" delay) "")) "")
              (if (plist-get call :entryMissing) "  [entry expired]" "")
              (if (plist-get call :parentMissing) "  [parent outside view]" ""))
      'face 'font-lock-function-name-face 'follow-link t

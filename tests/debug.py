@@ -164,11 +164,20 @@ def test_shared():
         dap.dap("sextant/inspectionTrace", frameId=ref, fails=True)
         recover(dap, fid)
         dap.event("terminated")
-        assert any("Recovered: 36" in e["body"]["output"] for e in dap.events if e["event"] == "output")
+        assert "Recovered: 36" in dap.event("output")["output"]
         dap.dap("variables", variablesReference=ref, fails=True)
         assert "NAME" in variables(dap, handle)
         assert dap.dap("sextant/inspectionTrace", threadId=second)["frames"][0]["id"] == other
-        recover(dap, other)
+        restarts = dap.dap("evaluate", frameId=other, context="repl", expression=":restarts")["result"]
+        number = next(line.split(":", 1)[0] for line in restarts.splitlines() if ": USE-WEIGHT " in line)
+        for invalid in ("(+ 1 2)", "[3] [4]", "[3,]"):
+            dap.dap("evaluate", frameId=other, context="repl",
+                    expression=f":restart {number} {invalid}", fails=True)
+        assert "NAME" in variables(dap, handle)
+        dap.dap("evaluate", frameId=other, context="repl", expression=f":restart {number} [4]")
+        dap.event("continued")
+        assert "Recovered: 48" in dap.event("output")["output"]
+        dap.dap("variables", variablesReference=handle, fails=True)
         dap.dap("disconnect")
         lsp.lsp("shutdown")
         lsp.lsp("exit", notify=True)
@@ -357,6 +366,22 @@ def test_async(dap):
     print("PASS async worker and event-loop handoffs, request isolation, unwind and stale tokens")
 
 
+def test_effects(dap):
+    dap.dap("sextant/setTrace", functions=["effect-write", "effect-delivery"],
+            capture={"arguments": [], "returns": []})
+    dap.dap("evaluate", context="repl", expression="(exercise-effects)")
+    assert ":EFFECTS-CHECKED" in dap.event("output")["output"]
+    calls = dap.dap("sextant/traceTree")["calls"]
+    first, one, second, two, cancelled = calls
+    assert len({c["requestId"] for c in calls}) == 3
+    assert two["callId"] < one["callId"] and not cancelled["depth"]
+    for writer, delivery in [(first, one), (second, two)]:
+        assert delivery["requestId"] == writer["requestId"] and delivery["parentId"] == writer["callId"]
+        assert delivery["boundary"] == "lattice.effect" and delivery["handoffDelayUs"] >= 0
+    assert all(not c["arguments"] and not c["returns"] for c in calls)
+    print("PASS Lattice coalescing, out-of-order delivery and disposal, no snapshots")
+
+
 def test_runtime():
     with subprocess.Popen(["sbcl", "--noinform", "--non-interactive", "--load", "tests/runtime.lisp"],
                           stdout=subprocess.PIPE, text=True) as application:
@@ -377,6 +402,7 @@ def test_runtime():
                     assert datom["Transaction"]["value"] == "92"
                     assert cell["Cached value"]["value"] == "42" and cell["Inputs"]["variablesReference"]
                     assert component["Component ID"]["value"] == '"demo"'
+                    test_effects(dap)
                 else:
                     assert payload["[0]"]["value"] == "17"
                 test_history(dap, tid)

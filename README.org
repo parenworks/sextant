@@ -98,16 +98,18 @@ adapter command =sextant --dap=. Select =FIXTURE-FAILURE=. Expand
 scope, and evaluate =(+ issues 1)= in the debug console. The result is 13.
 Type =:restarts= to see the application's available recovery operations.
 
-In Emacs/Dape and Neovim/nvim-dap, the [[file:docs/DEBUGGING.org::*Live Trace Inspector][Live Trace Inspector]] shows
-the failing expression and its callers together. Press Enter on a frame
-to select it, or on a value to inspect it without leaving the trace.
+In Emacs/Dape, Neovim/nvim-dap and Devin/VS Code, the [[file:docs/DEBUGGING.org::*Live Trace Inspector][Live Trace Inspector]] shows
+the failing expression and its callers together. Expand live values
+without leaving the trace.
 Live frames need no tracing setup. Enable recording before the failure
-to see a tree of earlier calls. Enter expands snapshots, =^= selects the
+to see a tree of earlier calls. Use the Run and Debug tree in Devin or
+VS Code. In Emacs and Neovim, Enter expands snapshots, =^= selects the
 parent and =o= opens the recorded definition. A shared object is stronger
 evidence than a matching scalar, but neither proves an assignment.
 For [[file:docs/DEBUGGING.org::*Following asynchronous requests][asynchronous requests]], pass a trace context with queued work. The same
-parent command follows a callback back to its submitting call, even if
-that call has returned on another thread.
+history links a callback back to its submitting call, even if that call
+has returned on another thread. The optional Lattice runtime adapter
+captures this context for each scheduled effect, not each subscription.
 
 For a small Fluxion application, run =make test-triage= or follow the
 [[file:examples/triage/README.org][Project Triage walkthrough]]. It compares editing mistakes with a bad
@@ -119,6 +121,8 @@ response consumers. See the [[file:docs/DEBUGGING.org::*Offline Jory exercise][o
 
 See [[file:docs/DEBUGGING.org][debugging and tracing]] for Emacs/Dape, Neovim/nvim-dap, Vim/Vimspector,
 VS Code, attaching to an existing image, safety, and the protocol reference.
+For a standalone acceptance check without Fluxion or Jory, follow the
+[[file:docs/RELEASE.org][release checklist]].
 The LSP process no longer opens TCP port 6009 by default. For the old
 shared-image configuration explicitly pass =--dap-port 6009= on a trusted,
 single-user machine.

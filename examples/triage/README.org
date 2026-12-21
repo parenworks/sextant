@@ -14,8 +14,8 @@ make test-triage
 
 This builds a temporary Sextant executable. It makes three intentionally
 broken edits *in LSP buffers*, checks the actual diagnostics and restores
-each buffer. It also attaches to two separate SBCL runs to verify both
-restarts. It never overwrites the installed executable or the example.
+each buffer. It also attaches to three separate SBCL runs to verify both
+restarts and a deferred effect. It never overwrites the installed executable or the example.
 
 * 1. Break the source
 
@@ -74,7 +74,29 @@ sbcl --noinform --non-interactive --load examples/triage/run.lisp --end-toplevel
    Ordinary Continue does not repair the bad input. The process exits
    after rendering; start it again for a second attempt.
 
-* 4. Fix the cause
+* 4. Follow the same import through a scheduled Lattice effect
+
+#+begin_src sh
+sbcl --noinform --non-interactive --load examples/triage/run.lisp --end-toplevel-options --debug --async
+#+end_src
+
+Attach as before. Before pressing Return in the application, enter:
+
+#+begin_example
+:trace triage::publish-priority triage::import-project triage::priority-weight
+#+end_example
+
+PUBLISH-PRIORITY writes twice in one transaction. Only the final value
+reaches the effect. The writer has returned by the time a separate
+worker runs IMPORT-PROJECT. Look for =lattice.effect= under the writer,
+with a different thread ID and a handoff delay. The worker's live stack
+contains RESCORE, not the writer. In Devin/VS Code expand *Recorded calls*
+under *Sextant: Live Trace*. In Emacs or Neovim use =^= on IMPORT-PROJECT.
+Choose USE-NORMAL-PRIORITY on the stopped worker and check the score is 3.
+Use =:trace --arguments= triage::publish-priority triage::import-project=
+instead to see the handoff without argument or return previews.
+
+* 5. Fix the cause
 
 Suppose the import specification says URGENT is a synonym for CRITICAL.
 Change =(:critical 4)= to =((:critical :urgent) 4)= in =priority-weight=,

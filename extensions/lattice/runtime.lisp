@@ -1,4 +1,15 @@
-(in-package :cl-user)
+(defpackage #:sextant.lattice
+  (:use #:cl)
+  (:export #:effect-scheduler))
+
+(in-package #:sextant.lattice)
+
+(defun effect-scheduler (submit)
+  "Decorate a Lattice MAKE-EFFECT scheduler. Capture each settled job, not the subscription."
+  (check-type submit function)
+  (lambda (job)
+    ;; Keep Lattice's own job intact: it checks disposal and restores its graph.
+    (funcall submit (sextant.runtime:trace-callback job :boundary "lattice.effect"))))
 
 (defmethod sextant.runtime:inspect-fields ((cell fluxion.cells:cell))
   ;; Do not call CELL-VALUE: a read may record a dependency or force recomputation.
