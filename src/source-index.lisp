@@ -18,6 +18,8 @@
   (line     0  :type fixnum)    ; 0-based line
   (col      0  :type fixnum)    ; 0-based column
   (arglist  nil)                ; Lambda list (for functions/macros), or NIL
+  (doc      nil)
+  (exports  nil)                ; Literal DEFPACKAGE exports for unloaded packages
   (uri      nil))               ; file:// URI (cached)
 
 (defstruct ref-entry
@@ -43,6 +45,18 @@
   "Lock protecting all index tables.")
 
 (defvar *source-package* nil)
+
+(defun symbol-parts (text)
+  "Return the uppercase bare name, canonical qualifier and double-colon flag."
+  (let ((colon (position #\: text)))
+    (if (null colon)
+        (values (string-upcase text) nil nil)
+        (let* ((internal (and (< (1+ colon) (length text)) (char= #\: (char text (1+ colon)))))
+               (qualifier (if (zerop colon) "KEYWORD" (string-upcase (subseq text 0 colon))))
+               (*package* (or (and *source-package* (find-package *source-package*)) *package*))
+               (pkg (find-package qualifier)))
+          (values (string-upcase (subseq text (+ colon (if internal 2 1))))
+                  (if pkg (package-name pkg) qualifier) internal)))))
 
 (defun declaration-position (text pos)
   ;; CL:READ starts before whitespace and comments, not at the definition.
@@ -91,6 +105,7 @@ NAME is returned as an uppercase string."
                          (let ((sname (car name-form)))
                            (when (symbolp sname)
                              (symbol-name sname))))
+                        ((and (eq kind :package) (stringp name-form)) name-form)
                         ((symbolp name-form)
                          (symbol-name name-form))
                         ;; (defun (setf foo) ...)
@@ -115,6 +130,18 @@ NAME is returned as an uppercase string."
        (loop for item in rest
              when (listp item) return item)))
     (t nil)))
+
+(defun definition-docstring (kind form)
+  (case kind
+    ((:function :macro :type)
+     ;; A string as the only body form is a return value, not documentation.
+     (when (and (cddddr form) (stringp (fourth form))) (fourth form)))
+    ((:variable :constant :parameter)
+     (when (stringp (fourth form)) (fourth form)))
+    ((:generic :class :condition :package)
+     (loop for option in (cddr form)
+           when (and (consp option) (eq (first option) :documentation)
+                     (stringp (second option))) return (second option)))))
 
 ;;; --- Read-based file indexing ---
 
@@ -215,6 +242,28 @@ Returns list of (line . col) pairs."
 
 ;;; --- Buffer indexing (for unsaved content) ---
 
+(defun read-index-form (stream text pos eof)
+  (handler-case (read stream nil eof)
+    (package-error (condition)
+      ;; An unloaded dependency in a body must not hide that declaration
+      ;; or the rest of the file. Only resume at a known top-level boundary.
+      (let* ((open (sextant.ext:next-token text pos))
+             (node (find open (sextant.source:nodes text) :key #'sextant.source:start)))
+        (unless (and node (not (sextant.source:parent node)) (sextant.source:form-p node)
+                     (sextant.source:closed-p node) (>= (sextant.source:end node) (file-position stream)))
+          (error condition))
+        (file-position stream (sextant.source:end node))
+        (when (member (sextant.source:head node) '("defun" "defmacro" "deftype") :test #'equal)
+          (let* ((args (sextant.source:argument node 2))
+                 (body (sextant.source:argument node 3))
+                 (doc (and body (sextant.source:literal body) (sextant.source:argument node 4))))
+            (when (and args (sextant.source:form-p args))
+              ;; Read the header only, with *READ-EVAL* disabled by INDEX-BUFFER.
+              (ignore-errors
+                (read-from-string
+                 (concatenate 'string (subseq text open (sextant.source:end (if doc body args)))
+                              " nil)"))))))))))
+
 (defun index-buffer (uri text)
   "Index the in-memory buffer TEXT for document URI.
 Used for didOpen/didChange to keep the index current before saving."
@@ -224,13 +273,14 @@ Used for didOpen/didChange to keep the index current before saving."
         (with-input-from-string (stream text)
           (let ((*package* (or (find-package "COMMON-LISP-USER")
                                *package*))
-                (*read-eval* nil))
+                (*read-eval* nil)
+                (eof (gensym)))
             ;; Read forms and track positions
             (loop
               (let ((pos (file-position stream)))
                 (handler-case
-                    (let ((form (read stream nil :eof)))
-                      (when (eq form :eof) (return))
+                    (let ((form (read-index-form stream text pos eof)))
+                      (when (eq form eof) (return))
                       (let ((def-info (definition-form-p form)))
                         (when def-info
                           (destructuring-bind (kind name arglist) def-info
@@ -243,6 +293,11 @@ Used for didOpen/didChange to keep the index current before saving."
                                      :line (car line-col)
                                      :col (cdr line-col)
                                      :arglist arglist
+                                     :doc (definition-docstring kind form)
+                                     :exports (when (eq kind :package)
+                                                (loop for (key . names) in (cddr form)
+                                                      when (eq key :export)
+                                                        append (mapcar #'string names)))
                                      :uri uri)
                                     definitions))))))
                   (error () (return)))))))
@@ -305,16 +360,26 @@ Returns the total number of definitions found."
 
 ;;; --- Index queries ---
 
+(defun indexed-public-p (package name)
+  ;; Caller holds the index lock. Without a loaded package or declaration
+  ;; we cannot establish visibility, so keep source navigation available.
+  (let ((pkg (find-package package)))
+    (if pkg
+        (eq :external (nth-value 1 (find-symbol name pkg)))
+        (let ((declaration (find :package (gethash package *definition-index*) :key #'index-entry-kind)))
+          (or (not declaration) (member name (index-entry-exports declaration) :test #'equal))))))
+
 (defun index-lookup-definitions (name)
   "Look up all definitions of NAME in the index.
 Returns a list of index-entry structs."
-  (bt:with-lock-held (*index-lock*)
-    (let* ((entries (gethash (string-upcase name) *definition-index*))
-           (local (when *source-package*
-                    (remove-if-not (lambda (entry)
-                                     (equal *source-package* (index-entry-package entry)))
-                                   entries))))
-      (or local entries))))
+  (multiple-value-bind (bare qualifier internal) (symbol-parts name)
+    (bt:with-lock-held (*index-lock*)
+      (when (or (not qualifier) internal (indexed-public-p qualifier bare))
+        (let* ((entries (gethash bare *definition-index*))
+               (package (or qualifier *source-package*))
+               (local (when package
+                        (remove-if-not (lambda (e) (equal package (index-entry-package e))) entries))))
+          (or local (unless qualifier entries)))))))
 
 (defun index-lookup-references (name)
   "Look up all references to NAME in the index.
@@ -368,29 +433,18 @@ Returns a list of index-entry structs."
                *definition-index*))
     (nreverse results)))
 
-(defun index-completions (prefix &optional (limit 50))
-  "Return completion candidates from the index matching PREFIX.
-Each entry is (name kind package-name) matching symbol-completions format."
-  (let ((uprefix (string-upcase prefix))
-        (results nil)
-        (count 0)
-        (seen (make-hash-table :test 'equal)))
-    (bt:with-lock-held (*index-lock*)
-      (maphash (lambda (name entries)
-                 (when (and (< count limit)
-                            (>= (length name) (length uprefix))
-                            (string= uprefix name :end2 (length uprefix))
-                            (not (gethash name seen)))
-                   (setf (gethash name seen) t)
-                   (let ((entry (first entries)))
-                     (push (list (string-downcase name)
-                                 (index-kind-to-lsp-completion-kind
-                                  (index-entry-kind entry))
-                                 (index-entry-package entry))
-                           results)
-                     (incf count))))
-               *definition-index*))
-    (nreverse results)))
+(defun index-completions (prefix qualifier internal)
+  "Prefer declarations in the editing package over same-named siblings."
+  (bt:with-lock-held (*index-lock*)
+    (loop for name being the hash-keys of *definition-index* using (hash-value entries)
+          when (starts-with-subseq prefix name)
+            append (let ((entry (or (find (or qualifier *source-package*) entries
+                                          :key #'index-entry-package :test #'equal)
+                                    (unless qualifier (first entries)))))
+                     (when (and entry (or (not qualifier) internal (indexed-public-p qualifier name)))
+                       (list (list (string-downcase name)
+                                   (index-kind-to-lsp-completion-kind (index-entry-kind entry))
+                                   (index-entry-package entry))))))))
 
 ;;; --- Kind conversion ---
 

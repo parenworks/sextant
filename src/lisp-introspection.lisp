@@ -9,18 +9,14 @@
 (defun find-symbol-in-packages (name)
   "Find a symbol by NAME string, searching common packages.
 Returns (values symbol package) or NIL."
-  (let ((uname (string-upcase name)))
-    ;; Check if it has a package qualifier
-    (let ((colon (position #\: name)))
-      (when colon
-        (let* ((pkg-name (subseq name 0 colon))
-               (sym-name (string-upcase
-                          (string-left-trim ":" (subseq name colon))))
-               (pkg (find-package (string-upcase pkg-name))))
+  (multiple-value-bind (uname qualifier internal) (symbol-parts name)
+    (when qualifier
+      (let ((pkg (find-package qualifier)))
+        (return-from find-symbol-in-packages
           (when pkg
-            (multiple-value-bind (sym status) (find-symbol sym-name pkg)
-              (when status
-                (return-from find-symbol-in-packages (values sym pkg))))))))
+            (multiple-value-bind (sym status) (find-symbol uname pkg)
+              (when (and status (or internal (eq status :external)))
+                (values sym pkg)))))))
     ;; Search standard packages
     (dolist (pkg-name (if *source-package*
                           (list *source-package* "COMMON-LISP" "COMMON-LISP-USER" "KEYWORD")
@@ -82,6 +78,38 @@ and strip leading/trailing blank lines from the result."
               do (write-string line s)
               when rest do (write-char #\Newline s))))))
 
+(defun symbol-docstring (symbol entry)
+  (or (and entry (index-entry-doc entry))
+      (and symbol (or (documentation symbol 'function)
+                      (documentation symbol 'variable)
+                      (documentation symbol 'type)
+                      (documentation symbol 'structure)
+                      (documentation symbol 'setf)))))
+
+(defun completion-preview (name)
+  "A short signature and summary, without truncating a Markdown code block."
+  (let ((entry (first (index-lookup-definitions name))))
+    (multiple-value-bind (symbol package) (find-symbol-in-packages name)
+      (when (or symbol entry)
+        (let* ((*package* (if entry (find-package :cl-user) package))
+               (*print-pretty* nil) (*print-length* 12) (*print-level* 4)
+               (args (or (and entry (index-entry-arglist entry))
+                         (when (and symbol (fboundp symbol))
+                           (ignore-errors (sb-introspect:function-lambda-list symbol)))))
+               (bare (if entry (index-entry-name entry) (symbol-name symbol)))
+               (doc (symbol-docstring symbol entry)))
+          (flet ((compact (text limit)
+                   (let ((short (string-trim " " (cl-ppcre:regex-replace-all "\\s+" text " "))))
+                     (if (> (length short) limit)
+                         (concatenate 'string (subseq short 0 (- limit 3)) "...")
+                         short))))
+            (format nil "~A~@[~%~A~]"
+                    (compact (if (or args (and symbol (fboundp symbol))
+                                     (and entry (member (index-entry-kind entry) '(:function :macro))))
+                                 (format-arglist bare args most-positive-fixnum)
+                                 (string-downcase bare)) 104)
+                    (when doc (compact doc 220)))))))))
+
 (defun symbol-hover-info (name)
   "Get hover documentation for symbol NAME. Returns a markdown string or NIL."
   ;; Try index first for arglist info
@@ -89,13 +117,13 @@ and strip leading/trailing blank lines from the result."
     (multiple-value-bind (sym pkg) (find-symbol-in-packages name)
       (when (or sym index-entries)
         (with-output-to-string (s)
-          (let ((pkg-name (cond
-                            (pkg (package-name pkg))
-                            (index-entries (index-entry-package (first index-entries))))))
+          (let* ((entry (first index-entries))
+                 (pkg-name (if entry (index-entry-package entry) (package-name pkg)))
+                 (bare (if entry (index-entry-name entry) (symbol-name sym))))
             ;; Header + type on one line
             (format s "**~a~a**"
                     (if pkg-name (format nil "~(~a~):" pkg-name) "")
-                    (string-downcase (if sym (symbol-name sym) name)))
+                    (string-downcase bare))
             (cond
               ((and sym (fboundp sym))
                (let ((fn (symbol-function sym)))
@@ -128,7 +156,7 @@ and strip leading/trailing blank lines from the result."
                          (string-capitalize (symbol-name kind)))
                  (when (index-entry-arglist entry)
                    (format s "```lisp~%~a~%```~%"
-                           (format-arglist name (index-entry-arglist entry))))))
+                           (format-arglist bare (index-entry-arglist entry))))))
               ((and sym (boundp sym))
                (format s " - *Variable*~%")
                (format s "`~s`~%" (symbol-value sym)))
@@ -136,49 +164,47 @@ and strip leading/trailing blank lines from the result."
                (format s " - *Class*~%"))
               (t
                (format s " - *Symbol*~%")))
-            ;; Documentation (runtime only)
-            (when sym
-              (let ((doc (or (documentation sym 'function)
-                             (documentation sym 'variable)
-                             (documentation sym 'type)
-                             (documentation sym 'structure)
-                             (documentation sym 'setf))))
-                (when doc
-                  (format s "---~%~a" (clean-docstring doc)))))))))))
+            (when-let ((doc (symbol-docstring sym entry)))
+              (format s "---~%~a" (clean-docstring doc)))))))))
 
 (defun symbol-completions (prefix &optional (limit 50))
   "Return a list of completion candidates matching PREFIX.
 Each entry is (name kind detail).
 Merges results from the source index and the running image."
-  (let ((uprefix (string-upcase prefix))
-        (results nil)
-        (seen (make-hash-table :test 'equal))
-        (count 0))
-    ;; 1. Source index results (project-local symbols)
-    (let ((index-results (index-completions prefix limit)))
-      (dolist (r index-results)
-        (when (< count limit)
-          (let ((name (string-upcase (first r))))
-            (unless (gethash name seen)
-              (setf (gethash name seen) t)
-              (push r results)
-              (incf count))))))
-    ;; 2. Runtime image results (standard CL, loaded libraries)
-    (dolist (pkg (list-all-packages))
-      (when (>= count limit) (return))
-      (do-external-symbols (sym pkg)
-        (when (>= count limit) (return))
-        (let ((name (symbol-name sym)))
-          (when (and (>= (length name) (length uprefix))
-                     (string= uprefix name :end2 (length uprefix))
-                     (not (gethash name seen)))
-            (setf (gethash name seen) t)
-            (push (list (string-downcase name)
-                        (symbol-completion-kind sym)
-                        (package-name pkg))
-                  results)
-            (incf count)))))
-    (nreverse results)))
+  (multiple-value-bind (bare qualifier internal) (symbol-parts prefix)
+    (let ((results nil) (seen (make-hash-table :test 'equal))
+          (target (and qualifier (find-package qualifier))))
+      (labels ((add (candidate)
+                 (unless (gethash (first candidate) seen)
+                   (setf (gethash (first candidate) seen) t)
+                   (push candidate results)))
+               (collect-symbol (sym package)
+                 (when (starts-with-subseq bare (symbol-name sym))
+                   (add (list (string-downcase (symbol-name sym))
+                              (symbol-completion-kind sym) (package-name package))))))
+        (mapc #'add (index-completions bare qualifier internal))
+        (cond (qualifier
+               (when target
+                 (if internal
+                     (do-symbols (sym target) (collect-symbol sym target))
+                     (do-external-symbols (sym target) (collect-symbol sym target)))))
+              (t
+               (when-let ((local (and *source-package* (find-package *source-package*))))
+                 (do-symbols (sym local)
+                   (when (or (fboundp sym) (boundp sym) (find-class sym nil))
+                     (collect-symbol sym (or (symbol-package sym) local)))))
+               (dolist (pkg (cons (find-package :cl) (list-all-packages)))
+                 (when (> (hash-table-count seen) limit) (return))
+                 (do-external-symbols (sym pkg) (collect-symbol sym pkg)))))
+        (let* ((sorted (stable-sort (nreverse results) #'string< :key #'first))
+               (local-first (stable-sort sorted #'< :key
+                                         (lambda (item)
+                                           (cond ((string-equal bare (first item)) 0)
+                                                 ((equal *source-package* (third item)) 1)
+                                                 ((equal "COMMON-LISP" (third item)) 2)
+                                                 (t 3))))))
+          (values (subseq local-first 0 (min limit (length local-first)))
+                  (> (length local-first) limit)))))))
 
 (defun symbol-completion-kind (sym)
   "Return LSP CompletionItemKind number for SYM."

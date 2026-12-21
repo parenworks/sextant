@@ -191,12 +191,17 @@
 
 ;;; --- Initialize ---
 
+(defvar *snippet-support* nil)
+
 (defun handle-initialize (params)
   "Handle initialize request."
   (activate-extensions params)
   (let* ((capabilities (copy-tree *server-capabilities*))
          (completion (json-get capabilities "completionProvider"))
          (triggers (assoc "triggerCharacters" completion :test #'equal)))
+    (setf *snippet-support*
+          (eq t (reduce #'json-get '("capabilities" "textDocument" "completion" "completionItem"
+                                     "snippetSupport") :initial-value params)))
     (when (assoc "inlineValue" (json-get (json-get params "capabilities") "textDocument")
                  :test #'equal)
       (push (cons "inlineValueProvider" t) capabilities))
@@ -251,33 +256,31 @@
          (line (json-get pos "line"))
          (col (json-get pos "character"))
          (text (document-text uri))
-         (empty (make-json-object "isIncomplete" t "items" (list))))
+         (empty (make-json-object "isIncomplete" t "items" (json-empty-array))))
     (when text
       (when-let ((items (extension-at-point :completion uri text line col)))
         (return-from handle-completion items)))
-    (if (not text)
-        empty
-        (let ((prefix (symbol-at-position text line col)))
-          ;; Return isIncomplete:true when prefix is absent or too short so
-          ;; clients know to keep requesting on each keystroke.
-          (if (or (not prefix) (< (length prefix) 2))
-              empty
-              (progn
-                (lsp-log "Complete: ~a" prefix)
-                (let ((completions (symbol-completions prefix))
-                      (snippets (snippet-completions prefix)))
-                  (make-json-object
-                   "isIncomplete" :false
-                   "items" (append
-                            (mapcar
-                             (lambda (c)
-                               (destructuring-bind (name kind pkg) c
-                                 (make-json-object
-                                  "label" name
-                                  "kind" kind
-                                  "detail" (format nil "~(~a~)" pkg))))
-                             completions)
-                            snippets)))))))))
+    (unless text (return-from handle-completion empty))
+    (let* ((cursor (line-col-to-offset text line col))
+           (start cursor) (end cursor))
+      ;; Filter using only the prefix, but replace the suffix as well. Editors
+      ;; disagree on whether '-' and ':' belong to the word being completed.
+      (loop while (and (plusp start) (symbol-char-p (char text (1- start)))) do (decf start))
+      (loop while (and (< end (length text)) (symbol-char-p (char text end))) do (incf end))
+      (when (= cursor start) (return-from handle-completion empty))
+      (let* ((prefix (subseq text start cursor))
+             (colon (position #\: prefix :from-end t))
+             (range (sextant.ext:make-range text (if colon (+ start colon 1) start) end)))
+        (multiple-value-bind (matches more) (symbol-completions prefix)
+          (let ((items (loop for (name kind pkg) in matches
+                             collect (make-json-object
+                                      "label" name "kind" kind "detail" (string-downcase pkg)
+                                      "data" (make-json-object "sextantPackage" pkg)
+                                      "textEdit" (make-json-object "range" range "newText" name)))))
+            (make-json-object "isIncomplete" (if more t :false)
+                              "items" (or (append items (when *snippet-support*
+                                                          (snippet-completions prefix text start end)))
+                                          (json-empty-array)))))))))
 
 ;;; --- Go to Definition ---
 
@@ -535,21 +538,14 @@ Returns (values match-start match-end name symbol-kind line) or NIL."
 Docstrings are truncated to keep the completion preview compact; full
 documentation is available via hover."
   (let* ((label (json-get params "label"))
-         (info (when label (symbol-hover-info label))))
-    ;; Return the item with documentation added
-    (if info
-        (append params (list (cons "documentation"
-                                   (make-json-object
-                                    "kind" "markdown"
-                                    "value" (truncate-docstring info)))))
+         (data (json-get params "data"))
+         (pkg (when (json-alist-p data) (json-get data "sextantPackage")))
+         ;; Resolve requests have no document position. Do not look up a
+         ;; same-named symbol in whichever package happens to be current.
+         (info (when (and label (not (json-get params "documentation")))
+                 (completion-preview (if pkg (format nil "~A::~A" pkg label) label)))))
+    (if info (acons "documentation" (make-json-object "kind" "plaintext" "value" info) params)
         params)))
-
-(defun truncate-docstring (text &optional (max-chars 400))
-  "Truncate TEXT to MAX-CHARS, adding a hover hint if truncated."
-  (if (<= (length text) max-chars)
-      text
-      (format nil "~A... *(hover for full documentation)*"
-              (subseq text 0 max-chars))))
 
 ;;; --- Document Highlight ---
 
@@ -823,7 +819,7 @@ deltaLine, deltaStartChar, length, tokenType, tokenModifiers."
                   (loop while (and (< i len) in-string)
                         do (let ((sc (char text i)))
                              (cond
-                               ((char= sc #\\) (incf i 2))
+                               ((char= sc #\\) (setf i (min len (+ i 2))))
                                ((char= sc #\")
                                 (setf in-string nil)
                                 (incf i))
@@ -831,7 +827,7 @@ deltaLine, deltaStartChar, length, tokenType, tokenModifiers."
                   (let* ((start-lc (offset-to-line-col text start))
                          (sline (car start-lc))
                          (scol (cdr start-lc))
-                         (token-len (- i start))
+                         (token-len (utf16-length text start i))
                          (delta-line (- sline prev-line))
                          (delta-col (if (zerop delta-line) (- scol prev-col) scol)))
                     (push delta-line tokens)
@@ -848,7 +844,7 @@ deltaLine, deltaStartChar, length, tokenType, tokenModifiers."
                   (let* ((start-lc (offset-to-line-col text start))
                          (sline (car start-lc))
                          (scol (cdr start-lc))
-                         (token-len (- i start))
+                         (token-len (utf16-length text start i))
                          (delta-line (- sline prev-line))
                          (delta-col (if (zerop delta-line) (- scol prev-col) scol)))
                     (push delta-line tokens)
@@ -868,7 +864,7 @@ deltaLine, deltaStartChar, length, tokenType, tokenModifiers."
                       (let* ((start-lc (offset-to-line-col text start))
                              (sline (car start-lc))
                              (scol (cdr start-lc))
-                             (token-len (- i start))
+                             (token-len (utf16-length text start i))
                              (token-type (case classification
                                            (:function "function")
                                            (:macro "macro")
@@ -905,7 +901,7 @@ deltaLine, deltaStartChar, length, tokenType, tokenModifiers."
                   (let* ((start-lc (offset-to-line-col text start))
                          (sline (car start-lc))
                          (scol (cdr start-lc))
-                         (token-len (- i start))
+                         (token-len (utf16-length text start i))
                          (delta-line (- sline prev-line))
                          (delta-col (if (zerop delta-line) (- scol prev-col) scol)))
                     (push delta-line tokens)
@@ -1375,48 +1371,45 @@ Returns (start . end) character offsets, or NIL."
 ;;; ============================================================
 
 (defvar *cl-snippets*
-  '(("defun" . "(defun ${1:name} (${2:args})\n  ${3:body})")
-    ("defclass" . "(defclass ${1:name} (${2:superclasses})\n  ((${3:slot-name}\n    :initarg :${4:initarg}\n    :accessor ${5:accessor})))")
+  '(("defun" . "(defun ${1:name} (${2:args})~%  ${3:body})")
+    ("defclass" . "(defclass ${1:name} (${2:superclasses})~%  ((${3:slot-name}~%    :initarg :${4:initarg}~%    :accessor ${5:accessor})))")
     ("defgeneric" . "(defgeneric ${1:name} (${2:args}))")
-    ("defmethod" . "(defmethod ${1:name} ((${2:arg} ${3:class}))\n  ${4:body})")
-    ("with-slots" . "(with-slots (${1:slots}) ${2:instance}\n  ${3:body})")
-    ("with-accessors" . "(with-accessors (${1:accessors}) ${2:instance}\n  ${3:body})")
-    ("loop" . "(loop ${1:keywords}\n     do ${2:body})")
-    ("dotimes" . "(dotimes (${1:i} ${2:n})\n  ${3:body})")
-    ("dolist" . "(dolist (${1:var} ${2:list})\n  ${3:body})")
-    ("cond" . "(cond\n  (${1:condition} ${2:body})\n  (t ${3:else}))")
-    ("case" . "(case ${1:expr}\n  (${2:match} ${3:body})\n  (otherwise ${4:else}))")
-    ("etypecase" . "(etypecase ${1:expr}\n  (${2:type} ${3:body}))")
-    ("handler-case" . "(handler-case\n  ${1:body}\n  (error (e) ${2:handler}))")
-    ("unwind-protect" . "(unwind-protect\n  ${1:protected}\n  ${2:cleanup}))")
-    ("destructuring-bind" . "(destructuring-bind (${1:pattern}) ${2:list}\n  ${3:body})")
-    ("multiple-value-bind" . "(multiple-value-bind (${1:vars}) ${2:form}\n  ${3:body})")
-    ("labels" . "(labels ((${1:name} (${2:args})\n           ${3:body}))\n  ${4:body})")
-    ("flet" . "(flet ((${1:name} (${2:args})\n         ${3:body}))\n  ${4:body})")
-    ("asdf:defsystem" . "(asdf:defsystem \"${1:name}\"\n  :depends-on (${2:deps})\n  :components ((:file \"${3:main}\")))")
-    ("fiveam:test" . "(fiveam:test ${1:name}\n  (fiveam:is ${2:assertion}))")
+    ("defmethod" . "(defmethod ${1:name} ((${2:arg} ${3:class}))~%  ${4:body})")
+    ("with-slots" . "(with-slots (${1:slots}) ${2:instance}~%  ${3:body})")
+    ("with-accessors" . "(with-accessors (${1:accessors}) ${2:instance}~%  ${3:body})")
+    ("loop" . "(loop ${1:keywords}~%     do ${2:body})")
+    ("dotimes" . "(dotimes (${1:i} ${2:n})~%  ${3:body})")
+    ("dolist" . "(dolist (${1:var} ${2:list})~%  ${3:body})")
+    ("cond" . "(cond~%  (${1:condition} ${2:body})~%  (t ${3:else}))")
+    ("case" . "(case ${1:expr}~%  (${2:match} ${3:body})~%  (otherwise ${4:else}))")
+    ("etypecase" . "(etypecase ${1:expr}~%  (${2:type} ${3:body}))")
+    ("handler-case" . "(handler-case~%  ${1:body}~%  (error (e) ${2:handler}))")
+    ("unwind-protect" . "(unwind-protect~%  ${1:protected}~%  ${2:cleanup})")
+    ("destructuring-bind" . "(destructuring-bind (${1:pattern}) ${2:list}~%  ${3:body})")
+    ("multiple-value-bind" . "(multiple-value-bind (${1:vars}) ${2:form}~%  ${3:body})")
+    ("labels" . "(labels ((${1:name} (${2:args})~%           ${3:body}))~%  ${4:body})")
+    ("flet" . "(flet ((${1:name} (${2:args})~%         ${3:body}))~%  ${4:body})")
+    ("asdf:defsystem" . "(asdf:defsystem \"${1:name}\"~%  :depends-on (${2:deps})~%  :components ((:file \"${3:main}\")))")
+    ("fiveam:test" . "(fiveam:test ${1:name}~%  (fiveam:is ${2:assertion}))")
     ("fiveam:is" . "(fiveam:is ${1:assertion})")
-    ("fiveam:signals" . "(fiveam:signals ${1:condition}\n  ${2:form})"))
+    ("fiveam:signals" . "(fiveam:signals ${1:condition}~%  ${2:form})"))
   "Common CL snippet templates for completion.")
 
-(defun snippet-completions (prefix)
+(defun snippet-completions (prefix text start end)
   "Return snippet completion items matching PREFIX."
-  (remove nil
-          (mapcar (lambda (snippet)
-                    (let ((name (car snippet))
-                          (template (cdr snippet)))
-                      (when (and prefix
-                                 (> (length prefix) 2)
-                                 (search (string-downcase prefix)
-                                         (string-downcase name)))
+  (when (> (length prefix) 2)
+    (let* ((opened (and (plusp start) (char= (char text (1- start)) #\()))
+           (closed (and opened (< end (length text)) (char= (char text end) #\))))
+           (range (sextant.ext:make-range text start end)))
+      (loop for (name . template) in *cl-snippets*
+            when (starts-with-subseq prefix name :test #'char-equal)
+              collect (let ((body (format nil template)))
                         (make-json-object
-                         "label" name
-                         "kind" 14  ; Snippet
-                         "insertText" template
-                         "insertTextFormat" 2  ; Snippet format
-                         "detail" "CL snippet"
-                         "sortText" (format nil "z~A" name)))))
-                  *cl-snippets*)))
+                         "label" name "kind" 15 "insertTextFormat" 2
+                         "textEdit" (make-json-object
+                                     "range" range "newText"
+                                     (subseq body (if opened 1 0) (when closed (1- (length body)))))
+                         "detail" "CL snippet" "sortText" (format nil "z~A" name)))))))
 
 ;;; ============================================================
 ;;; Implement Method Stubs Code Action

@@ -362,7 +362,7 @@ Note: #; (read-time suppress) is not handled and is a known limitation."
     ;; If we ended still inside a string literal, the offset is inside it
     in-string))
 
-(defun find-symbol-position-in-text (text symbol-name)
+(defun find-symbol-position-in-text (text symbol-name &optional (start 0) (end (length text)))
   "Find the first occurrence of SYMBOL-NAME in TEXT that is in code (not a
 comment or string) and is a whole-symbol match (word boundaries).
 Returns (line . col) or NIL."
@@ -371,9 +371,9 @@ Returns (line . col) or NIL."
            (target (string-downcase symbol-name))
            (tlen (length target))
            (tlen-text (length text))
-           (pos 0))
+           (pos start))
       (loop
-        (let ((found (search target downcased :start2 pos)))
+        (let ((found (search target downcased :start2 pos :end2 end)))
           (unless found (return nil))
           ;; Word-boundary check: chars immediately outside the match must not
           ;; be symbol constituents, except that ':' and '#' are valid left
@@ -407,30 +407,44 @@ Returns (line . col) or NIL."
 (defun check-reader-errors (text)
   "Pre-check TEXT for reader errors (unbalanced parens, bad syntax).
 Returns a list of captured-condition structs, empty if text reads cleanly."
-  (let ((errors nil))
-    (handler-case
-        (with-input-from-string (stream text)
-          (loop for form = (read stream nil :eof)
-                until (eq form :eof)))
-      (end-of-file ()
-        (push (make-captured-condition
-               :message "Unexpected end of file - unbalanced parentheses?"
-               :severity +severity-error+
-               :position (cons (count #\Newline text) 0))
-              errors))
-      (reader-error (c)
-        (push (make-captured-condition
-               :message (princ-to-string c)
-               :severity +severity-error+
-               :position (extract-position-from-condition c text))
-              errors))
-      (error (c)
-        (push (make-captured-condition
-               :message (format nil "Read error: ~a" (princ-to-string c))
-               :severity +severity-error+
-               :position nil)
-              errors)))
-    (nreverse errors)))
+  (with-input-from-string (stream text)
+    (let ((*read-eval* nil) (eof (gensym)))
+      (handler-case
+          (loop until (eq (read stream nil eof) eof))
+        (end-of-file ()
+          (let ((open (find-if-not #'sextant.source:closed-p (sextant.source:nodes text)
+                                   :from-end t)))
+            (list (make-captured-condition
+                   :message "Unexpected end of file - unbalanced parentheses?"
+                   :severity +severity-error+
+                   :position (if open (sextant.source:start open) (length text))
+                   :source-form "("))))
+        (error (c)
+          ;; SBCL has consumed the offending character or token. Keep the
+          ;; stream alive here instead of trying to parse its printed report.
+          (let* ((last (max 0 (1- (file-position stream))))
+                 (node (sextant.source:node-at text last)))
+            (list (make-captured-condition
+                   :message (format nil "Read error: ~a" c)
+                   :severity +severity-error+
+                   :position (if (and node (< last (sextant.source:end node)))
+                                 (sextant.source:start node) last)))))))))
+
+(defun compiler-diagnostic (condition text message)
+  ;; A BIND may identify only the DEFUN, while a COMBINATION can identify
+  ;; the exact call. Search for the named token within that form first.
+  (let* ((symbol (extract-symbol-from-warning condition))
+         (path (extract-source-path-position text))
+         (start (when path (line-col-to-offset text (car path) (cdr path))))
+         (node (when (and start symbol)
+                 (find start (sextant.source:nodes text) :key #'sextant.source:start)))
+         (token (when symbol
+                  (if node
+                      (find-symbol-position-in-text text symbol start (sextant.source:end node))
+                      (find-symbol-position-in-text text symbol)))))
+    (make-captured-condition :message message :severity (condition-severity condition)
+                             :position (or token path (extract-position-from-condition condition text))
+                             :source-form (when token symbol))))
 
 (defun compile-buffer-for-diagnostics (text uri)
   "Compile TEXT via compile-file and collect diagnostics.
@@ -456,36 +470,11 @@ Returns a list of captured-condition structs."
                   (lambda (c)
                     (let ((msg (princ-to-string c)))
                       (unless (noise-warning-p msg)
-                        (let* ((sym     (extract-symbol-from-warning c))
-                               ;; Best: symbol search with word-boundary + comment/string awareness
-                               (sym-pos (when sym (find-symbol-position-in-text text sym)))
-                               ;; Fallback: SBCL source-path (imprecise for style warnings)
-                               (sp-pos  (when (null sym-pos)
-                                          (extract-source-path-position text)))
-                               ;; Rough fallback: enclosing form boundary
-                               (ctx-pos (when (and (null sym-pos) (null sp-pos))
-                                          (extract-position-from-condition c text))))
-                          (push (make-captured-condition
-                                 :message msg
-                                 :severity (condition-severity c)
-                                 :position (or sym-pos sp-pos ctx-pos)
-                                 :source-form sym)
-                                conditions))))
+                        (push (compiler-diagnostic c text msg) conditions)))
                     (muffle-warning c)))
                 (error
                   (lambda (c)
-                    (let* ((msg     (princ-to-string c))
-                           (sym     (extract-symbol-from-warning c))
-                           (sym-pos (when sym (find-symbol-position-in-text text sym)))
-                           (sp-pos  (when (null sym-pos)
-                                      (extract-source-path-position text)))
-                           (ctx-pos (when (and (null sym-pos) (null sp-pos))
-                                      (extract-position-from-condition c text))))
-                      (push (make-captured-condition
-                             :message msg
-                             :severity +severity-error+
-                             :position (or sym-pos sp-pos ctx-pos))
-                            conditions))
+                    (push (compiler-diagnostic c text (princ-to-string c)) conditions)
                     ;; Return what we have so far
                     (return-from compile-buffer-for-diagnostics
                       (nreverse conditions)))))
@@ -526,29 +515,13 @@ Used to highlight the full symbol in the editor."
   "Create an LSP range from a captured position.
 POSITION may be (line . col), an integer offset, or NIL.
 SOURCE-FORM, if provided, is used to determine highlight width."
-  (let ((line 0) (col 0) (end-col 1))
-    (cond
-      ;; (line . col) pair
-      ((consp position)
-       (setf line (car position)
-             col (cdr position))
-       ;; Calculate highlight width
-       (let ((offset (line-col-to-offset text line col)))
-         (setf end-col (+ col (if source-form
-                                   (length (string-downcase
-                                            (princ-to-string source-form)))
-                                   (token-length-at text offset))))))
-      ;; Character offset
-      ((integerp position)
-       (let ((lc (offset-to-line-col text (min position (length text)))))
-         (setf line (car lc)
-               col (cdr lc)
-               end-col (+ col (token-length-at text position)))))
-      ;; No position - highlight full first line
-      (t nil))
-    (make-json-object
-     "start" (make-json-object "line" line "character" col)
-     "end" (make-json-object "line" line "character" end-col))))
+  (let* ((start (cond ((consp position) (line-col-to-offset text (car position) (cdr position)))
+                      ((integerp position) (min (length text) (max 0 position)))
+                      (t 0)))
+         (width (cond (source-form (length source-form))
+                      (position (token-length-at text start))
+                      (t 1))))
+    (sextant.ext:make-range text start (min (length text) (+ start width)))))
 
 (defun captured-condition-to-diagnostic (cc text)
   "Convert a captured-condition to an LSP Diagnostic JSON object."

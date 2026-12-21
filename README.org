@@ -347,7 +347,9 @@ image*. When you hover over =format=, it calls =(documentation 'format 'function
 This means:
 - All of CL's 978 standard symbols are available immediately
 - Quicklisp packages can be loaded into the server for their docs too
-- Macros, reader macros, and dynamic features Just Work
+- Open source buffers also contribute ordinary definitions and docstrings
+  without needing to load the application. Generated declarations and custom
+  readtables may require a loaded system.
 
 For references and call hierarchy, it uses =sb-introspect:who-calls=,
 =sb-introspect:who-binds=, =sb-introspect:who-references=, and
@@ -372,9 +374,11 @@ What it catches:
 Diagnostics run automatically when you open, edit, or save a file. Edits are
 debounced (0.5s) so the compiler is not invoked on every keystroke.
 
-Source positions are extracted from SBCL's internal compiler context
-(=sb-c::*compiler-error-context*=), with fallback to symbol-name search in the
-buffer text. This gives accurate positions for most warnings.
+Sextant looks for the offending token within the source form identified
+by SBCL. Reader errors use the input stream position; an incomplete form
+is marked at its opening delimiter. If SBCL supplies no source path,
+a fallback name search may select an earlier use. The default LSP column
+unit is UTF-16, including for incremental edits.
 
 ** Using Sextant
 
@@ -393,8 +397,15 @@ docstring.
 
 *** Completions
 
-Start typing a symbol name (at least 2 characters). Sextant offers completions
-from all loaded packages.
+Start typing a symbol or request completion explicitly. For example,
+=cl:mapc= offers =mapcar= without replacing the package prefix. A single
+colon requests exported symbols, a double colon includes internal names.
+Ordinary indexed packages such as =lab/api= work before loading them;
+when no package declaration is available, visibility is best effort.
+The server returns up to 50 symbol candidates and asks the client to
+refresh truncated lists as you type. Snippets require client support.
+Completion previews show a short signature and summary; use hover for the
+full documentation.
 
 - Emacs (eglot): =C-M-i= or =M-TAB= (=completion-at-point=)
 - Neovim: Automatic via nvim-cmp or similar

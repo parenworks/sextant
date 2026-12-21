@@ -84,8 +84,12 @@ Range has 'start' and 'end' positions, each with 'line' and 'character'."
   "Get the current text of a document."
   (gethash uri *documents*))
 
+(defun utf16-length (text start end)
+  (+ (- end start)
+     (count-if (lambda (ch) (> (char-code ch) #xffff)) text :start start :end end)))
+
 (defun line-col-to-offset (text line col)
-  "Convert 0-based LINE and COL to a character offset in TEXT."
+  "Convert a zero-based LSP position to a Lisp string offset, clamped at EOL."
   (let ((pos 0)
         (current-line 0))
     (loop while (and (< pos (length text))
@@ -93,16 +97,22 @@ Range has 'start' and 'end' positions, each with 'line' and 'character'."
           do (when (char= (char text pos) #\Newline)
                (incf current-line))
              (incf pos))
-    (min (+ pos col) (length text))))
+    (loop while (and (plusp col) (< pos (length text)))
+          for ch = (char text pos)
+          until (member ch '(#\Return #\Newline))
+          do (decf col (if (> (char-code ch) #xffff) 2 1))
+             (when (minusp col) (return))
+             (incf pos))
+    pos))
 
 (defun offset-to-line-col (text offset)
-  "Convert character OFFSET to (line . col) in TEXT."
+  "Convert character OFFSET to (line . UTF-16 column) in TEXT."
   (let ((line 0)
         (col 0))
     (loop for i from 0 below (min offset (length text))
           do (if (char= (char text i) #\Newline)
                  (progn (incf line) (setf col 0))
-                 (incf col)))
+                 (incf col (if (> (char-code (char text i)) #xffff) 2 1))))
     (cons line col)))
 
 (defun symbol-at-position (text line col)

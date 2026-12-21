@@ -145,14 +145,6 @@
 
 (in-package :sextant)
 
-(defun inline-range (text start end)
-  (flet ((position-at (offset)
-           (let* ((point (offset-to-line-col text offset))
-                  (extra (count-if (lambda (ch) (> (char-code ch) #xffff)) text
-                                   :start (- offset (cdr point)) :end offset)))
-             (make-json-object "line" (car point) "character" (+ (cdr point) extra)))))
-    (make-json-object "start" (position-at start) "end" (position-at end))))
-
 (defun in-viewport (span viewport)
   (flet ((before-p (a b)
            (let ((line (json-get a "line")) (other (json-get b "line")))
@@ -166,8 +158,8 @@
   (let ((binding (find name bindings :key #'sextant.source:word :test #'string-equal)))
     (when (and binding (= 1 (count name locals :key #'car :test #'equal)))
       (let ((offset (frame-site-offset site)))
-        (inline-range (frame-site-text site) (+ offset (sextant.source:start binding))
-                      (+ offset (sextant.source:end binding)))))))
+        (sextant.ext:make-range (frame-site-text site) (+ offset (sextant.source:start binding))
+                                (+ offset (sextant.source:end binding)))))))
 
 (defun matches-datum-p (stop value)
   (let ((condition (suspension-condition stop)))
