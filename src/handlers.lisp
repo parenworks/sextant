@@ -1,5 +1,7 @@
 (in-package :sextant)
 
+(defparameter *sextant-version* (asdf:component-version (asdf:find-system "sextant")))
+
 ;;; ============================================================
 ;;; LSP Method Handlers
 ;;; Dispatches JSON-RPC methods to implementation functions
@@ -211,7 +213,7 @@
     (make-json-object
      "capabilities" (acons "experimental" (make-json-object "sextant" (make-json-object "version" 1))
                            capabilities)
-     "serverInfo" (make-json-object "name" "Sextant" "version" "0.4.0"))))
+     "serverInfo" (make-json-object "name" "Sextant" "version" *sextant-version*))))
 
 ;;; --- Shutdown ---
 

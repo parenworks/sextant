@@ -1,4 +1,5 @@
 ;;; Fresh application process. No LSP, Swank, editor or global debugger hook.
+(load "scripts/quicklisp.lisp")
 (push (truename "./") asdf:*central-registry*)
 (dolist (dir (uiop:subdirectories "extensions/"))
   (push (truename dir) asdf:*central-registry*))

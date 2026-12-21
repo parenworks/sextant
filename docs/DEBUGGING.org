@@ -2,6 +2,9 @@
 
 * The shortest path to a useful stop
 
+For a guided launch and recovery, start with [[file:FIRST-SESSION.org][your first session]].
+Run =make demo= after building to verify it without an editor.
+
 Build with =make build=. Use the executable as a stdio DAP adapter with
 the argument =--dap=. Send =launch= with =program= set to the absolute path
 of [[file:../tests/debug-fixture.lisp][tests/debug-fixture.lisp]]. This *loads* a trusted Lisp source file in a
@@ -45,7 +48,8 @@ This can repeat effects. It is not time travel or process restart.
   For vim-lsp, register a server with =cmd= returning =['sextant', '--stdio']=
   and =allowlist= set to =['lisp']=.
 - Devin and VS Code: use [[https://github.com/parenworks/sextant-vscode][sextant-vscode]], set =sextant.serverPath= if needed and use
-  Run and Debug with type =sextant=. Use =request: launch= with =program=
+  =Sextant: Debug Current File= for a saved file, or Run and Debug with
+  type =sextant=. Use =request: launch= with =program=
   or =request: attach= with =socket=. Enable =debug.inlineValues= for annotations.
 
 * Live Trace Inspector

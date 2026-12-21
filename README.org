@@ -4,11 +4,38 @@
 
 * Sextant
 
-Editor-independent Common Lisp navigation, interactive debugging and live
-object inspection, written in Common Lisp for SBCL.
+Sextant is an extensible, editor-independent Common Lisp development
+platform. Navigate code, inspect live SBCL frames and objects, follow a
+request across workers and recover with a Lisp restart.
 
-Sextant runs as an SBCL process that speaks LSP over stdio. It queries its own running
-Lisp image for symbol information. The core understands Common Lisp. Optional
+** Start here
+
+On Linux, install GNU Make, SBCL and [[https://www.quicklisp.org/][Quicklisp]]. From this source directory:
+
+#+begin_src sh
+make doctor
+make build
+./sextant --version
+make demo
+#+end_src
+
+The terminal demo uses Python 3.9+ and GNU =timeout=. It stops at an
+intentional type error, shows =WEIGHT = NIL=, evaluates =(+ issues 1)=
+in the suspended frame and supplies a replacement weight. Look for
+=Recovered: 36=. This is a real debugger session, not a recorded example.
+
+- [[file:docs/FIRST-SESSION.org][First session]]: installation, troubleshooting and the same recovery in your editor.
+- [[file:docs/DEBUGGING.org][Debugger guide]]: attach to a running image, trace calls and inspect live values.
+- [[file:docs/EXTENSIONS.org][Providers]]: add framework knowledge only when you need it.
+
+The core needs no framework checkout, Swank, SLY or editor. Use trusted
+workspaces: compilation can run macros, and debugging can evaluate code.
+
+** How the processes fit together
+
+The language server speaks LSP over stdio and queries its own Lisp image.
+Launching a program starts a separate DAP process. Attaching connects
+to an application that explicitly started a private endpoint. Optional
 ASDF modules teach it the conventions of a library, project or embedded
 language. The same LSP connection provides navigation, completion and
 diagnostics in the same buffer, even when a form mixes several libraries.
@@ -85,18 +112,9 @@ make results incomplete. See [[file:docs/EXTENSIONS.org][the guide]] for limitat
 - *No Swank/Slynk required* - Self-contained LSP server
 - *DAP debugger* - Breakpoints, stepping, stack inspection, variables, evaluate
 
-** Requirements
-
-- [[http://www.sbcl.org/][SBCL]]
-- [[https://www.quicklisp.org/][Quicklisp]] (for build-time dependencies)
-
 ** Try the debugger
 
-Build Sextant, then launch [[file:tests/debug-fixture.lisp][the failing project fixture]] with the DAP
-adapter command =sextant --dap=. Select =FIXTURE-FAILURE=. Expand
-=PROJECT -> ITEMS -> [1]= in Locals, check =WEIGHT= against the Condition
-scope, and evaluate =(+ issues 1)= in the debug console. The result is 13.
-Type =:restarts= to see the application's available recovery operations.
+Launch [[file:tests/debug-fixture.lisp][the failing project fixture]] using the [[file:docs/FIRST-SESSION.org][editor walkthrough]].
 
 In Emacs/Dape, Neovim/nvim-dap and Devin/VS Code, the [[file:docs/DEBUGGING.org::*Live Trace Inspector][Live Trace Inspector]] shows
 the failing expression and its callers together. Expand live values
@@ -134,8 +152,10 @@ cd sextant
 make
 #+end_src
 
-This produces a =sextant= executable (~16MB compressed). Use
+This produces a =sextant= executable (about 16 MB compressed). Use
 =make build OUTPUT=/absolute/path/to/sextant= to stage another copy.
+After building, =make install= copies just the executable to
+=$HOME/.local/bin= by default. Set =PREFIX= to choose another prefix.
 Run =make test= with Python 3 for the isolated LSP, provider and debugger tests.
 =make test-lifecycle= runs just the long-lived SBCL checks: reconnects,
 editor loss, simultaneous stops, retention and interactive redefinition.
@@ -250,29 +270,17 @@ Or with =lsp-mode=:
 (add-hook 'lisp-mode-hook #'lsp)
 #+end_src
 
-** Neovim Setup (LazyVim)
+** Neovim Setup (lazy.nvim)
 
-Add to =~/.config/nvim/lua/plugins/sextant.lua=:
+Use [[https://github.com/parenworks/sextant.nvim][sextant.nvim]] for Neovim 0.11+ with the native language client:
 
 #+begin_src lua
 return {
   {
-    "neovim/nvim-lspconfig",
-    opts = function(_, opts)
-      local configs = require("lspconfig.configs")
-      if not configs.sextant then
-        local util = require("lspconfig.util")
-        configs.sextant = {
-          default_config = {
-            cmd = { "/path/to/sextant" },
-            filetypes = { "lisp" },
-            root_dir = util.root_pattern(".git", "*.asd", "*.asdf") or util.path.dirname,
-            settings = {},
-          },
-        }
-      end
-      require("lspconfig").sextant.setup({})
-    end,
+    "parenworks/sextant.nvim",
+    ft = "lisp",
+    dependencies = { "mfussenegger/nvim-dap" },
+    opts = { cmd = "/absolute/path/to/sextant" },
   },
 }
 #+end_src
@@ -296,7 +304,7 @@ language-servers = ["sextant"]
 command = "/path/to/sextant"
 #+end_src
 
-** VS Code Setup
+** Devin and VS Code Setup
 
 Install the Sextant extension from the
 [[https://github.com/parenworks/sextant-vscode][sextant-vscode]] repository. Either download the latest
@@ -305,8 +313,8 @@ VSIX=, or build from source:
 
 #+begin_src bash
 cd sextant-vscode
-npm install
-npx vsce package
+npm ci
+npm run package
 #+end_src
 
 The extension launches the =sextant= binary and offers these settings:
@@ -316,6 +324,7 @@ The extension launches the =sextant= binary and offers these settings:
 - =sextant.logFile= :: Optional log file location (sets =SEXTANT_LOG=)
 - =sextant.trace.server= :: LSP trace level (=off=, =messages=, =verbose=)
 
+Open a trusted saved Lisp file and run =Sextant: Debug Current File=.
 After rebuilding the sextant binary, use =Sextant: Restart Server=
 from the command palette to restart the language server without
 reloading the window.

@@ -1,0 +1,98 @@
+#+title: Your first Sextant session
+
+The example has twelve issues and no weight. Instead of editing the
+source and running it again, find the missing value and supply it to
+the suspended program. No mail, database, framework or editor is needed
+for the terminal check.
+
+* Build the core
+
+Use Linux, GNU Make and a current threaded SBCL with its standard contribs.
+The debugger uses SBCL internals. The tested build uses SBCL 2.6.11.
+Install [[https://www.quicklisp.org/][Quicklisp]] following its instructions. You need its =setup.lisp=,
+not just the bootstrap file. The build does not need a Lisp init file.
+Python 3.9+ and GNU =timeout= are used by the demo, not by the server.
+
+From an extracted source archive or the root of a Sextant checkout:
+
+#+begin_src sh
+make doctor
+make build
+./sextant --version
+make demo
+#+end_src
+
+=make doctor= loads the core dependencies and may download them via
+Quicklisp. It does not create a server binary. The demo starts a language
+server with no optional providers, then a separate debugger. It checks
+the live result, recovery and expiry of the inspected object. Expect
+=Recovered: 36=. Running =./sextant= alone waits for protocol input.
+
+Keep the executable where it is and give the editor its absolute path,
+or use =make install= to copy it to =$HOME/.local/bin/sextant=. This
+replaces any previous binary there. The directory must be on the editor's
+PATH. To stage an installation without touching your normal binary:
+
+#+begin_src sh
+stage=$(mktemp -d)
+make install DESTDIR="$stage" PREFIX=/usr
+"$stage/usr/bin/sextant" --version
+#+end_src
+
+* Launch in your editor
+
+Open [[file:../tests/debug-fixture.lisp][tests/debug-fixture.lisp]] from the same checkout. Keep it saved.
+Use a trusted folder: compiler diagnostics may execute macros, and
+launching loads the file as Lisp code. Do not load it in your normal
+application. The deliberate error should stop inside =FIXTURE-FAILURE=.
+
+- *Devin or VS Code*: install [[https://github.com/parenworks/sextant-vscode][sextant-vscode]] using =Extensions: Install from VSIX=.
+  Set =sextant.serverPath= in User Settings. Run =Sextant: Debug Current File=
+  from the command palette, then =Sextant: Show Live Trace=. No launch
+  configuration is required. Use the Debug Console for the steps below.
+- *Neovim*: configure [[https://github.com/parenworks/sextant.nvim][sextant.nvim]] and =nvim-dap= as in the [[file:../README.org::*Neovim Setup (lazy.nvim)][setup example]].
+  Use =:SextantLaunch=, =:SextantTrace= and =:SextantRepl=. Enter Lisp and
+  restart commands at the REPL prompt, not the Vim command line.
+- *Emacs*: install Dape (tested with 0.28), put this checkout's =emacs/=
+  directory on =load-path=, evaluate =(require 'sextant-debug)= and set
+  =sextant-program= to the absolute executable path. Use
+  =M-x sextant-debug-launch=, =M-x sextant-debug-trace= and the Dape REPL.
+  Eglot is not needed for debugging.
+- *Vim*: use [[file:DEBUGGING.org::*Clients][Vimspector]] with =:SextantLaunch=. Inspect the Variables
+  and Call Stack views and use =:SextantEval (+ issues 1)= for evaluation.
+
+* Inspect and recover
+
+1. Look for =TYPE-ERROR: NIL is not of type NUMBER=. Select
+   =FIXTURE-FAILURE= in Call Stack. The caller is =FIXTURE-SCORE=.
+   The live bindings include =ISSUES= with value 12 and =WEIGHT= with
+   value NIL. A matching value is a clue, not proof of its origin.
+2. Expand =PROJECT=. The name is "Project". Follow =ITEMS= to element
+   =[1]=. The table's =:SELF= entry points back to that same table.
+3. In the debugger console, evaluate =(+ issues 1)=. Expect 13.
+   If ISSUES is unbound, check the selected frame and make sure you
+   are not evaluating in the language server.
+4. Enter =:restarts=. Find the number printed beside =USE-WEIGHT=.
+   If it is 0, enter =:restart 0 [3]=. Use the actual number from
+   this stop. The argument list is a JSON array, not a Lisp form.
+   In Devin or VS Code you can instead run =Sextant: Choose Restart...=,
+   select =USE-WEIGHT=, replace =[]= with =[3]= and choose =Invoke=.
+5. Expect =Recovered: 36=. The program used the supplied weight and
+   finished. Its live frame and object references have expired.
+   Ordinary Continue does not supply a weight.
+
+* If something is missing
+
+- *Nonstandard Quicklisp path*: set =QUICKLISP_SETUP= to the absolute
+  path of =setup.lisp= for both the check and the build. For example:
+  =make doctor build QUICKLISP_SETUP=/opt/quicklisp/setup.lisp=.
+- *No providers*: an empty =./sextant --list-extensions= is normal.
+  Add [[file:EXTENSIONS.org][trusted providers]] to the LSP launcher later. They are unrelated to
+  the runtime endpoint. Use =sextant-modules= set to =nil= for a core-only
+  Emacs profile manager.
+- *No stop*: enable the Lisp errors exception filter. Use Launch, not
+  Attach. Check that the editor uses the same executable as the demo.
+  Source links need the original file at the same path.
+- *Need more history*: live frames work immediately. To see completed
+  calls, enable tracing before reproducing the problem. Try the
+  [[file:DEBUGGING.org::*Live Trace Inspector][inspector guide]] or [[file:../examples/triage/README.org][Project Triage]] with Fluxion.

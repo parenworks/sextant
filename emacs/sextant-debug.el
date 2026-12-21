@@ -70,6 +70,11 @@
 (defun sextant-debug-launch (file)
   "Load trusted Lisp FILE in a new Sextant debugger."
   (interactive (list (or buffer-file-name (read-file-name "Program: "))))
+  (when (or (not (file-readable-p file))
+            (and buffer-file-name (file-equal-p file buffer-file-name) (buffer-modified-p)))
+    (user-error "Save the Lisp file before debugging"))
+  (unless (executable-find sextant-program)
+    (user-error "Cannot run %s. Build Sextant and set sextant-program to its absolute path" sextant-program))
   (dape `(command ,sextant-program command-args ("--dap")
           :type "sextant" :request "launch" :program ,(expand-file-name file))))
 

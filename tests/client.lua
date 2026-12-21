@@ -4,8 +4,16 @@ vim.opt.runtimepath:prepend(assert(vim.env.SEXTANT_NVIM))
 vim.cmd("runtime plugin/sextant.lua")
 vim.cmd("edit tests/debug-fixture.lisp")
 local sextant = require("sextant")
-sextant.config.cmd = assert(vim.env.SEXTANT)
-sextant.setup_dap()
+if vim.lsp.config and vim.lsp.enable then
+  sextant.setup({ cmd = assert(vim.env.SEXTANT) })
+  assert(vim.wait(5000, function()
+    local client = vim.lsp.get_clients({ name = "sextant", bufnr = 0 })[1]
+    return client and client.initialized and client.root_dir == vim.fn.getcwd()
+  end), "Sextant did not attach to the project")
+else
+  sextant.config.cmd = assert(vim.env.SEXTANT)
+  sextant.setup_dap()
+end
 local dap = require("dap")
 local buf = vim.api.nvim_get_current_buf()
 local ns = vim.api.nvim_create_namespace("sextant.values")

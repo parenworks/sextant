@@ -29,8 +29,8 @@
   :version "0.4.0"
   :author "Glenn Thompson"
   :license "MIT"
-  :description "A Common Lisp Language Server Protocol (LSP) implementation"
-  :depends-on ("sextant/runtime" "swank")
+  :description "Editor-independent Common Lisp language intelligence, SBCL debugging and live inspection"
+  :depends-on ("sextant/runtime")
   :components ((:module "src"
                 :serial t
                 :components

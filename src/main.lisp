@@ -24,6 +24,9 @@
 
 (defun main ()
   "Entry point for the Sextant LSP server."
+  ;; SBCL recreates stdio after restoring an image. Do not reuse streams
+  ;; captured by the build script, including from the diagnostics worker.
+  (setf *lsp-input* *standard-input* *lsp-output* *standard-output*)
   (let ((args (uiop:command-line-arguments))
         (log-file (or (uiop:getenv "SEXTANT_LOG") "/tmp/sextant.log"))
         (dap-port nil)
@@ -47,8 +50,23 @@
                   ((equal arg "--connect-runtime") (setf runtime (or (pop args) (error "Missing socket"))))
                   ((equal arg "--no-compile") (setf *compile-diagnostics* nil))
                   ((equal arg "--stdio"))
+                  ((equal arg "--version")
+                   (format t "Sextant ~A (SBCL ~A)~%" *sextant-version* (lisp-implementation-version))
+                   (return-from main))
                   ((equal arg "--help")
-                   (format t "sextant [--stdio | --dap | --connect-runtime SOCKET] [--no-dap | --dap-port N] [--no-compile] [--module /path/system.asd]... [--list-extensions]~%")
+                   (format t "Sextant ~A - Common Lisp language server and debugger~%~
+Usage: sextant [--stdio | --dap | --connect-runtime SOCKET] [options]~%~
+  --stdio                 Serve LSP on standard input and output (default)~%~
+  --dap                   Serve the debug adapter on standard input and output~%~
+  --connect-runtime PATH  Bridge DAP to an application's private socket~%~
+  --no-compile            Disable automatic buffer compilation~%~
+  --module /path/file.asd Load a trusted provider (repeatable)~%~
+  --list-extensions       List registered providers and exit (empty for core)~%~
+  --dap-port N            Enable the optional loopback debugger alongside LSP~%~
+  --no-dap                Disable the loopback listener (default)~%~
+  --version               Show Sextant and SBCL versions~%~
+For a terminal walkthrough run make demo from the Sextant source directory.~%"
+                           *sextant-version*)
                    (return-from main))
                   (t (error "Unknown option ~A (see --help)" arg)))))
       (error (e)

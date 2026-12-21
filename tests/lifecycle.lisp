@@ -1,4 +1,5 @@
 ;;; A long-lived application. Its control pipe remains available without DAP.
+(load "scripts/quicklisp.lisp")
 (push (truename "./") asdf:*central-registry*)
 (let ((*standard-output* *error-output*))
   (ql:quickload :sextant/runtime :silent t))

@@ -7,16 +7,18 @@ arbitrary program state.
 
 * First check from an independent checkout
 
-Use Linux, SBCL with Quicklisp loaded, GNU Make and Python 3. From the
+Use Linux, SBCL with Quicklisp installed, GNU Make and Python 3. From the
 unpacked Sextant source root, with the Lisp dependencies available:
 
 #+begin_src sh
-make test
+make doctor
 make build
+make demo
+make test
 #+end_src
 
 Point the editor at the resulting =sextant= executable. Use the client
-from the same release set. Follow [[file:DEBUGGING.org::*The shortest path to a useful stop][the standalone debugger exercise]].
+from the same release set. Follow the [[file:FIRST-SESSION.org][standalone debugger exercise]].
 
 1. Launch =tests/debug-fixture.lisp= with the Lisp errors filter enabled.
    Do not run this file as a standalone script. Its type error is intentional.
@@ -54,7 +56,28 @@ observed result. Do not include private application data or trace dumps.
   listener, credentials or a live mailbox. The consumer is the faulty code.
 - Run =make test-emacs= after building and the [[file:DEBUGGING.org::*Reproduction][headless editor tests]].
   Test the VSIX contents in a disposable extension host using the
-  extension's =test/modules.js= and =test/trace.js=.
+  extension's =test/first-session.js=, =test/modules.js= and =test/trace.js=.
+
+* Local candidate packaging
+
+Keep sibling Git checkouts named =sextant=, =sextant.nvim= and
+=sextant-vscode=. Review their HEADs first: the staging script packages
+committed files only, never working tree edits. It needs Node.js 22+,
+npm with registry access, Git, GNU tar, gzip, unzip and GNU coreutils,
+in addition to the core build prerequisites. Use a new directory:
+
+#+begin_src sh
+bash scripts/stage-release.sh ../sextant-candidate
+(cd ../sextant-candidate/artifacts && sha256sum -c SHA256SUMS)
+#+end_src
+
+=artifacts/= contains three revision-labelled source archives, the
+versioned VSIX, =REVISIONS= and checksums. This is a rehearsal, not a
+version check or publication step. The hashes describe this particular
+build. Do not publish =work/=: it contains disposable extractions, npm
+dependencies and local binaries. For client tests use
+=work/install/usr/bin/sextant=, =work/sextant.nvim= and
+=work/vsix/extension=, not separately installed copies.
 
 * Before publishing
 
