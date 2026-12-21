@@ -32,10 +32,19 @@
 
 (defun write-dap (client message)
   (bt:with-lock-held ((debug-client-writer client))
-    (when (eq client *debug-client*)
+    (when (and (eq client *debug-client*) (not (debug-client-failed client)))
       (push (cons "seq" (incf (debug-client-sequence client))) message)
       (let ((*lsp-log* nil))
-        (write-lsp-message message (debug-client-output client))))))
+        (handler-case
+            (progn (write-lsp-message message (debug-client-output client)) t)
+          (stream-error ()
+            ;; A worker may discover a dead peer before the reader sees EOF.
+            ;; Wake that session's reader to detach; never signal into the app.
+            (setf (debug-client-failed client) t)
+            (when (debug-client-socket client)
+              (ignore-errors
+                (sb-bsd-sockets:socket-shutdown (debug-client-socket client) :direction :io)))
+            nil))))))
 
 (defun send-dap-event (event &optional body (client (or *worker-client* *debug-client*)))
   (when client (write-dap client (make-dap-event event body))))
@@ -149,7 +158,12 @@
 
 (defun stop-for-request (args)
   (let ((frame (json-get args "frameId")) (thread (json-get args "threadId")))
-    (cond (frame (stop-owner frame))
+    (cond (frame
+           (let ((stop (stop-owner frame)))
+             (when (and thread (not (eql thread (suspension-id stop))))
+               (error "Frame does not belong to this thread"))
+             (get-live-frame stop frame)
+             stop))
           (thread (stop-owner thread t))
           (t (bt:with-lock-held (*debug-lock*)
                (unless (= 1 (hash-table-count *stops*)) (error "Select a suspended frame"))

@@ -18,7 +18,7 @@
 
 (defstruct debug-client
   output (reader sb-thread:*current-thread*) (sequence 0) (writer (bt:make-lock "dap-writer"))
-  launch configured (line-base 1) (column-base 1))
+  socket failed launch configured (line-base 1) (column-base 1))
 
 (defstruct suspension
   client thread id condition frames restarts stepping
@@ -46,7 +46,9 @@
         (setf (gethash thread *thread-ids*) (incf *last-handle*)))))
 
 (defun sextant.runtime:attached-p ()
-  (and *debug-client* *dap-debugger-active* (debug-client-configured *debug-client*)))
+  (let ((client *debug-client*))
+    (and client *dap-debugger-active* (not (debug-client-failed client))
+         (debug-client-configured client))))
 
 (defun frame-function-name (frame)
   (let ((name (live-frame-name frame)))
@@ -117,7 +119,7 @@
 
 (defun dap-stop (reason &optional condition entry)
   (let ((client *debug-client*))
-    (when (and (sextant.runtime:attached-p) (not *in-debugger*)
+    (when (and client (sextant.runtime:attached-p) (not *in-debugger*)
                (or (null *worker-client*) (eq client *worker-client*)))
       (let* ((*in-debugger* t)
              (owner sb-thread:*current-thread*)
@@ -136,14 +138,14 @@
             (setf (gethash (live-frame-id frame) *owners*) stop)))
         (unwind-protect
              (progn
-               (send-dap-event "stopped"
-                               (make-json-object "reason" (string-downcase reason)
-                                                 "threadId" id "allThreadsStopped" :false
-                                                 "description" (if condition
-                                                                   (condition-summary condition)
-                                                                   (string-downcase reason)))
-                               client)
-               (setf action (service-stop stop)))
+              (when (send-dap-event "stopped"
+                                    (make-json-object "reason" (string-downcase reason)
+                                                      "threadId" id "allThreadsStopped" :false
+                                                      "description" (if condition
+                                                                        (condition-summary condition)
+                                                                        (string-downcase reason)))
+                                    client)
+                (setf action (service-stop stop))))
           (forget-stop stop))
         (if (functionp action)
             (let ((*in-debugger* nil)) (funcall action))
@@ -183,13 +185,10 @@
   (clrhash *dap-function-breakpoints*))
 
 (defvar *dap-installed-bp-symbols* (make-hash-table :test 'equal)
-  "Map of encapsulation key -> function symbol, for cleanup.
-Key is (file-path . line) for line breakpoints, or function name string
-for function breakpoints.")
+  "Map of (file-path . line) to function symbol.")
 
 (defvar *dap-installed-fn-bps* (make-hash-table :test 'equal)
-  "Set of function names (strings) that currently have a breakpoint
-encapsulation installed.")
+  "Map of requested function names to their resolved function symbols.")
 
 ;;; --- Breakpoint Installation ---
 
@@ -198,8 +197,8 @@ encapsulation installed.")
 LINE is 1-based (DAP convention). Returns a symbol or NIL."
   (let ((entry (index-find-enclosing-definition file-path (1- line))))
     (when entry
-      (let ((name (index-entry-name entry)))
-        (find-symbol-in-packages name)))))
+      (let ((pkg (find-package (index-entry-package entry))))
+        (when pkg (find-symbol (index-entry-name entry) pkg))))))
 
 (defun make-breakpoint-wrapper (fn-sym)
   "Create a breakpoint wrapper function for FN-SYM.
@@ -223,79 +222,41 @@ then calls the original function."
        (not (eq (symbol-package symbol) (find-package :sextant)))
        (not (sb-ext:package-locked-p (symbol-package symbol)))))
 
-(defun install-line-breakpoint (file-path line)
-  "Install a breakpoint at FILE-PATH:LINE by encapsulating the
-enclosing function. Returns T if a breakpoint was installed, NIL
-if no enclosing function was found."
-  (let ((fn-sym (find-function-for-breakpoint file-path line)))
-    (when (breakable-p fn-sym)
-      (let ((key (cons file-path line)))
-        ;; Don't double-install on the same function
-        (unless (gethash key *dap-installed-bp-symbols*)
-          (handler-case
-              (progn
-                (sb-int:encapsulate fn-sym 'sextant-dap-bp
-                  (make-breakpoint-wrapper fn-sym))
-                (setf (gethash key *dap-installed-bp-symbols*) fn-sym)
-                (lsp-log "Breakpoint installed: ~a:~d -> ~a" file-path line fn-sym)
-                t)
-            (error (e)
-              (lsp-log "Failed to install breakpoint ~a:~d: ~a" file-path line e)
-              nil)))))))
+(defun breakpoint-in-use-p (symbol)
+  ;; Several lines and package aliases can all designate the same entry.
+  (loop for table in (list *dap-installed-bp-symbols* *dap-installed-fn-bps*)
+        thereis (loop for target being the hash-values of table thereis (eq target symbol))))
 
-(defun remove-line-breakpoint (file-path line)
-  "Remove a breakpoint at FILE-PATH:LINE."
-  (let ((key (cons file-path line)))
-    (let ((fn-sym (gethash key *dap-installed-bp-symbols*)))
-      (when fn-sym
-        (handler-case
-            (sb-int:unencapsulate fn-sym 'sextant-dap-bp)
-          (error () nil))
-        (remhash key *dap-installed-bp-symbols*)
-        (lsp-log "Breakpoint removed: ~a:~d" file-path line)))))
+(defun install-breakpoint (table key symbol)
+  (when (breakable-p symbol)
+    (handler-case
+        (progn
+          (unless (sb-int:encapsulated-p symbol 'sextant-dap-bp)
+            (sb-int:encapsulate symbol 'sextant-dap-bp (make-breakpoint-wrapper symbol)))
+          (setf (gethash key table) symbol))
+      (error (e) (lsp-log "Failed to install breakpoint ~A: ~A" key e) nil))))
+
+(defun remove-breakpoint (table key)
+  (let ((symbol (gethash key table)))
+    (remhash key table)
+    (when (and symbol (not (breakpoint-in-use-p symbol)))
+      (ignore-errors (sb-int:unencapsulate symbol 'sextant-dap-bp)))))
+
+(defun install-line-breakpoint (file-path line)
+  (install-breakpoint *dap-installed-bp-symbols* (cons file-path line)
+                      (find-function-for-breakpoint file-path line)))
 
 (defun install-function-breakpoint (fn-name)
   "Install a function breakpoint on the function named FN-NAME (string).
 Returns T if installed, NIL if the function was not found."
-  (multiple-value-bind (sym) (find-symbol-in-packages fn-name)
-    (when (breakable-p sym)
-      (unless (gethash fn-name *dap-installed-fn-bps*)
-        (handler-case
-            (progn
-              (sb-int:encapsulate sym 'sextant-dap-fn-bp
-                (make-breakpoint-wrapper sym))
-              (setf (gethash fn-name *dap-installed-fn-bps*) sym)
-              (lsp-log "Function breakpoint installed: ~a" fn-name)
-              t)
-          (error (e)
-            (lsp-log "Failed to install function breakpoint ~a: ~a" fn-name e)
-            nil))))))
-
-(defun remove-function-breakpoint (fn-name)
-  "Remove a function breakpoint on the function named FN-NAME."
-  (let ((sym (gethash fn-name *dap-installed-fn-bps*)))
-    (when sym
-      (handler-case
-          (sb-int:unencapsulate sym 'sextant-dap-fn-bp)
-        (error () nil))
-      (remhash fn-name *dap-installed-fn-bps*)
-      (lsp-log "Function breakpoint removed: ~a" fn-name))))
+  (install-breakpoint *dap-installed-fn-bps* fn-name (find-symbol-in-packages fn-name)))
 
 (defun remove-all-breakpoints ()
   "Remove all installed line and function breakpoints."
-  (maphash (lambda (key fn-sym)
-             (declare (ignore key))
-             (handler-case
-                 (sb-int:unencapsulate fn-sym 'sextant-dap-bp)
-               (error () nil)))
-           *dap-installed-bp-symbols*)
+  (dolist (symbol (remove-duplicates (append (hash-table-values *dap-installed-bp-symbols*)
+                                             (hash-table-values *dap-installed-fn-bps*))))
+    (ignore-errors (sb-int:unencapsulate symbol 'sextant-dap-bp)))
   (clrhash *dap-installed-bp-symbols*)
-  (maphash (lambda (fn-name sym)
-             (declare (ignore fn-name))
-             (handler-case
-                 (sb-int:unencapsulate sym 'sextant-dap-fn-bp)
-               (error () nil)))
-           *dap-installed-fn-bps*)
   (clrhash *dap-installed-fn-bps*))
 
 (defun sync-line-breakpoints (file-path lines)
@@ -306,7 +267,7 @@ Installs new breakpoints and removes ones that are no longer present."
     ;; Remove breakpoints that are no longer present
     (dolist (old-line old-lines)
       (unless (member old-line new-lines)
-        (remove-line-breakpoint file-path old-line)))
+        (remove-breakpoint *dap-installed-bp-symbols* (cons file-path old-line))))
     ;; Install new breakpoints
     (dolist (new-line new-lines)
       (unless (member new-line old-lines)
@@ -320,7 +281,7 @@ Installs new breakpoints and removes ones that are no longer present."
   (maphash (lambda (fn-name sym)
              (declare (ignore sym))
              (unless (member fn-name fn-names :test #'string=)
-               (remove-function-breakpoint fn-name)))
+               (remove-breakpoint *dap-installed-fn-bps* fn-name)))
            *dap-installed-fn-bps*)
   ;; Install new breakpoints
   (dolist (fn-name fn-names)

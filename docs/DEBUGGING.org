@@ -85,7 +85,12 @@ helpers. In Emacs and Neovim, press Enter on a recorded row to show or hide its 
 definition and selected argument/return snapshots. Press =^= for its
 recorded parent or =o= for the definition without selecting a different
 live frame. Source links refer to the definition when tracing began,
-not the call site or an archived copy. Re-enable tracing after a redefinition.
+not the call site or an archived copy. On SBCL, redefining an ordinary
+global function with =defun= preserves the breakpoint and tracing wrappers.
+Earlier calls keep their recorded locations. New calls omit the link if
+the underlying function changed. Re-enable tracing to look up a fresh
+location; this also clears history. This check does not detect every
+method change to a generic function or calls already inlined by the compiler.
 
 ** Reading value links
 
@@ -131,12 +136,25 @@ directory. Then wrap the code of interest on each application thread:
 #+end_src
 
 The scoped error handler runs before unwinding when an error reaches it;
-an inner handler may consume it first. Disconnect releases waits and removes
-adapter wrappers. It does not kill application threads or undo evaluation.
+an inner handler may consume it first. Disconnect, socket EOF and failed
+event writes release debugger waits and remove adapter wrappers. A paused
+worker continues. For an exception, the original condition proceeds to
+the application's handlers. Sextant does not pick a restart, suppress the
+error or guarantee recovery from an unhandled condition. Disconnect does
+not kill application threads or undo evaluation. A late debugger REPL
+worker cannot report stops, trace calls or output to the next client.
 One controlling DAP connection per image, multiple simultaneous stops.
 Inspection, evaluation and recovery are serviced on the owning thread.
 A resumption invalidates its frame, scope and object IDs. The reader waits
 up to ten seconds for an operation; timeout does not cancel Lisp code.
+
+Each suspension holds up to 4,096 distinct scope and object references,
+separate from the stack frame IDs. Expanding the same object reuses its
+reference. At capacity, new children in Variables show =[handle limit]=
+without an expansion control. Requests requiring a fresh handle, such as
+opening another scope, can fail. Existing handles and resume still work.
+This bounds the number of references, not the size of the reachable
+application data. Resuming or detaching releases the debugger's references.
 
 This grants arbitrary Lisp execution. Only connect trusted clients and use
 trusted code. A private socket excludes other OS users, not other programs
@@ -306,6 +324,8 @@ configuration, =configurationDone=, =threads=, =stackTrace=, =scopes=,
 See [[file:../tests/step.lisp][the stepping fixture]]. Ordinary exceptions cannot be stepped through.
 Function breakpoints wrap already loaded global functions. Source breakpoints
 approximate entry to the enclosing indexed function, not arbitrary instructions.
+Multiple source lines and alternate names for one function share a single
+entry stop. Removing one does not disable the others.
 Unresolved breakpoints are unverified. At entry the callee has no live frame
 yet; its arguments are named ARG0, ARG1, etc. Explicit pause is more precise.
 
@@ -398,6 +418,19 @@ raw children. Registered views must be trusted and non-blocking.
 
 Run =make test=. With the optional applications in ASDF's registry,
 =SEXTANT_TEST_FRAMEWORKS=1 make test= also checks real framework objects.
+Run =make test-lifecycle= independently to exercise private socket sessions
+against a worker pool in one image. For a longer run:
+
+#+begin_src sh
+SEXTANT_TEST_SESSIONS=240 timeout 150 python3 -Bu tests/lifecycle.py
+#+end_src
+
+The harness alternates explicit disconnect and EOF with workers still
+stopped. It checks per-request history, handle expiry, and Linux descriptor
+and thread counts after each session. Separate cases close the editor's
+read side first, keep a callback alive across full GC, and redefine a
+function while both source and function breakpoints are installed.
+
 For the optional client tests, build Sextant and set =SEXTANT= to its absolute
 path. Set =DAPE=, =NVIM_DAP=, =SEXTANT_NVIM= and =VIMSPECTOR= to the respective
 client checkout directories. Run from this repository:

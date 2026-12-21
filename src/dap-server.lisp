@@ -18,8 +18,8 @@
 (defvar *dap-socket-path* nil)
 (defvar *dap-peer* nil)
 
-(defun serve-dap (input output)
-  (let ((client (make-debug-client :output output))
+(defun serve-dap (input output &optional socket)
+  (let ((client (make-debug-client :output output :socket socket))
         (*lsp-log* nil)
         (*standard-output* *error-output*))
     (bt:with-lock-held (*debug-lock*)
@@ -29,9 +29,11 @@
          (loop for message = (read-lsp-message input) while message
                when (equal (json-get message "type") "request")
                  do (handle-dap-message client message)
-               until (equal (json-get message "command") "disconnect"))
+               until (or (debug-client-failed client)
+                         (equal (json-get message "command") "disconnect")))
       (detach-debugger)
-      (setf *debug-client* nil))))
+      (bt:with-lock-held ((debug-client-writer client))
+        (bt:with-lock-held (*debug-lock*) (setf *debug-client* nil))))))
 
 (defun debug-stream (socket)
   (sb-bsd-sockets:socket-make-stream socket :input t :output t :element-type 'character
@@ -48,9 +50,13 @@
                  (let ((peer (sb-bsd-sockets:socket-accept server)))
                    (setf *dap-peer* peer)
                    (unwind-protect
-                        (with-open-stream (stream (debug-stream peer))
-                          (serve-dap stream stream))
-                     (setf *dap-peer* nil)))
+                        (when (eq *dap-server-socket* server)
+                          (let ((stream (debug-stream peer)))
+                            (serve-dap stream stream peer)))
+                     ;; Each DAP write flushes. Retrying a failed flush in CLOSE
+                     ;; can signal EPIPE again before SBCL releases the descriptor.
+                     (unwind-protect (sb-bsd-sockets:socket-close peer :abort t)
+                       (setf *dap-peer* nil))))
                (error (e) (lsp-log "Debug connection ended: ~A" e)))))
          :name "Sextant DAP listener")))
 

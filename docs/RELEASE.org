@@ -39,6 +39,11 @@ observed result. Do not include private application data or trace dumps.
   and that hover can show more documentation than the completion preview.
 - =SEXTANT_TEST_FRAMEWORKS=1 make test= adds Kairos, Fluxion and Lattice
   object views, effect coalescing, reversed delivery and owner disposal.
+- =make test-lifecycle= is included in =make test=. For the release soak,
+  run the [[file:DEBUGGING.org::*Reproduction][240-session check]] on Linux. Confirm that workers finish after
+  abrupt client loss, old references expire, and descriptor and thread
+  counts return to baseline. The GC probes test reachability of sampled
+  objects, not a bound on total resident memory.
 - =make test-triage= exercises [[file:../examples/triage/README.org][Project Triage]]. In the deferred case the
   writer has already returned, the worker has the same request ID and the
   inspector labels the handoff =lattice.effect=. Recovery renders 3.

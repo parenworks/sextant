@@ -105,6 +105,7 @@
             (push (unless (sb-ext:stack-allocated-p value)
                     (sb-ext:make-weak-pointer value)) witnesses))
     (bt:with-lock-held ((trace-log-lock log))
+      (unless (eq log *trace-log*) (return-from record-trace nil))
       (let* ((ring (trace-log-events log))
              (i (trace-log-cursor log))
              (id (or call (incf (trace-log-next-call log))))
@@ -129,11 +130,18 @@
 
 (defun tracing-wrapper (symbol log arguments returns)
   (let ((name (format nil "~A::~A" (package-name (symbol-package symbol)) (symbol-name symbol)))
-        (source (trace-definition symbol)))
+        (definition (sb-ext:make-weak-pointer (sb-ext:unencapsulated-function symbol)))
+        (location (trace-definition symbol)))
     (lambda (original &rest args)
-      (if (or *in-debugger* *tracing-internal* (not (eq log *trace-log*)))
+      (if (or *in-debugger* *tracing-internal* (not (eq log *trace-log*))
+              (and *worker-client* (not (eq *worker-client* *debug-client*))))
           (apply original args)
           (let* ((start (trace-time-us log))
+                 ;; DEFUN updates the wrapped function in place. Never label
+                 ;; its new calls with the old definition's coordinates.
+                 (source (when (and location (eq (sb-ext:weak-pointer-value definition)
+                                                 (sb-ext:unencapsulated-function original)))
+                           location))
                  ;; A function can still be running when the trace is replaced.
                  (parent (trace-parent log))
                  (handoff (and (null *parent-call*) *handoff-delay-us*))
@@ -151,6 +159,10 @@
 (defun stop-tracing ()
   (let ((log (shiftf *trace-log* nil)))
     (when log
+      ;; An in-flight call can keep the wrapper alive beyond detach.
+      (bt:with-lock-held ((trace-log-lock log))
+        (fill (trace-log-events log) nil)
+        (setf (trace-log-cursor log) 0))
       (dolist (symbol (trace-log-functions log))
         (ignore-errors (sb-int:unencapsulate symbol 'sextant-trace))))))
 

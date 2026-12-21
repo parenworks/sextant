@@ -136,7 +136,9 @@ make
 
 This produces a =sextant= executable (~16MB compressed). Use
 =make build OUTPUT=/absolute/path/to/sextant= to stage another copy.
-Run =make test= with Python 3 for the isolated LSP and provider tests.
+Run =make test= with Python 3 for the isolated LSP, provider and debugger tests.
+=make test-lifecycle= runs just the long-lived SBCL checks: reconnects,
+editor loss, simultaneous stops, retention and interactive redefinition.
 After building, =make test-emacs= exercises all five commands with Eglot in
 a temporary project. It uses a temporary profile file.
 

@@ -1,4 +1,4 @@
-.PHONY: build clean test test-emacs test-triage test-jory
+.PHONY: build clean test test-emacs test-triage test-jory test-lifecycle
 OUTPUT ?= sextant
 
 build:
@@ -15,12 +15,16 @@ test:
 	  python3 -B tests/modules.py "$$dir/sextant"; \
 	  timeout 30 python3 -B tests/language.py "$$dir/sextant"; \
 	  timeout 45 python3 -B tests/debug.py "$$dir/sextant"
+	$(MAKE) test-lifecycle
 	sbcl --non-interactive \
 		--eval '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
 		--eval '(push (truename "./") asdf:*central-registry*)' \
 		--eval '(dolist (dir (uiop:subdirectories "extensions/")) (push (truename dir) asdf:*central-registry*))' \
 		--eval '(ql:quickload :sextant)' \
 		--load tests/providers.lisp --load extensions/fluxion/test.lisp
+
+test-lifecycle:
+	timeout 60 python3 -Bu tests/lifecycle.py
 
 test-triage test-jory:
 	@set -eu; dir=$$(mktemp -d); \

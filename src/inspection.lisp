@@ -41,8 +41,13 @@
     (t (let ((*print-level* 3) (*print-length* 6) (*print-circle* t))
          (or (ignore-errors (princ-to-string condition)) (debug-type condition))))))
 
-(defun object-handle (stop object)
+(defconstant +max-stop-handles+ 4096)
+
+(defun object-handle (stop object &optional preview-only)
   (or (gethash object (suspension-identities stop))
+      (when (>= (hash-table-count (suspension-objects stop)) +max-stop-handles+)
+        ;; Never evict an ID the editor may still be using at this stop.
+        (if preview-only 0 (error "Live object limit reached for this suspension")))
       (let ((id (handle-id)))
         (bt:with-lock-held (*debug-lock*)
           (unless (eq stop (gethash (suspension-id stop) *stops*))
@@ -59,10 +64,14 @@
     ((or cons standard-object structure-object condition) t)))
 
 (defun variable-entry (stop name value)
-  (let ((entry (make-json-object
-                "name" name "value" (value-preview value) "type" (debug-type value)
-                "variablesReference" (if (expandable-p value) (object-handle stop value) 0))))
-    (when (and (arrayp value) (not (stringp value)))
+  (let* ((expandable (expandable-p value))
+         (ref (if expandable (object-handle stop value t) 0))
+         (preview (value-preview value))
+         (entry (make-json-object
+                 "name" name "value" (if (and expandable (zerop ref))
+                                         (concatenate 'string preview " [handle limit]") preview)
+                 "type" (debug-type value) "variablesReference" ref)))
+    (when (and (plusp ref) (arrayp value))
       (push (cons "indexedVariables" (array-total-size value)) entry))
     entry))
 
