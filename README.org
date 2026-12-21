@@ -5,8 +5,18 @@
 * Sextant
 
 Sextant is an extensible, editor-independent Common Lisp development
-platform. Navigate code, inspect live SBCL frames and objects, follow a
-request across workers and recover with a Lisp restart.
+platform providing language intelligence, interactive runtime inspection,
+debugging and framework-aware development through open protocols.
+
+*Sextant 0.5.0* pairs with sextant.nvim 0.1.0 and the Devin / VS Code
+extension 0.1.0. Emacs and Vim clients are included. See the
+[[file:CHANGELOG.md][release notes]] and [[file:docs/TOUR.md][screenshot tour]].
+
+[[file:docs/screenshots/emacs-debug.png]]
+
+In Emacs with Dape, the error and the live value of =WEIGHT= appear
+beside the source. Expand =PROJECT=, compare its identity in the caller
+and choose the application's =USE-WEIGHT= restart without leaving the stop.
 
 ** Start here
 
@@ -25,6 +35,7 @@ in the suspended frame and supplies a replacement weight. Look for
 =Recovered: 36=. This is a real debugger session, not a recorded example.
 
 - [[file:docs/FIRST-SESSION.org][First session]]: installation, troubleshooting and the same recovery in your editor.
+- [[file:docs/TOUR.md][Sextant in Emacs]]: Eglot, Dape, live object inspection and Lattice handoffs.
 - [[file:docs/DEBUGGING.org][Debugger guide]]: attach to a running image, trace calls and inspect live values.
 - [[file:docs/EXTENSIONS.org][Providers]]: add framework knowledge only when you need it.
 
@@ -245,13 +256,15 @@ Only put trusted systems in =sextant-modules=: inactive providers are still
 loaded at startup. To change the launch list, shut down Eglot and start it
 again. Ordinary compiler diagnostics compile buffer text; use trusted code.
 
-For just the core without the manager:
+For just the core, keep the Emacs client on =load-path= for qualified
+completions and set =sextant-modules= to =nil=:
 
 #+begin_src emacs-lisp
-;; Add to your init.el or config
-(with-eval-after-load 'eglot
-  (add-to-list 'eglot-server-programs
-               '(lisp-mode . ("/path/to/sextant"))))
+(add-to-list 'load-path "/path/to/sextant/emacs")
+(require 'sextant)
+(setq sextant-program "/path/to/sextant/sextant"
+      sextant-modules nil)
+(add-to-list 'eglot-server-programs '(lisp-mode . sextant-contact))
 
 ;; Auto-start on lisp files (optional)
 (add-hook 'lisp-mode-hook 'eglot-ensure)

@@ -26,7 +26,7 @@
                              (:file "dap-server")))))
 
 (defsystem "sextant"
-  :version "0.4.0"
+  :version "0.5.0"
   :author "Glenn Thompson"
   :license "MIT"
   :description "Editor-independent Common Lisp language intelligence, SBCL debugging and live inspection"

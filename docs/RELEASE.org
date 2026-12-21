@@ -1,4 +1,4 @@
-#+title: Sextant 0.5 release checks
+#+title: Sextant 0.5.0 release checks
 
 This is a candidate checklist, not a release announcement. The target is
 a repeatable edit, inspect, trace and recover workflow on SBCL. It does
@@ -71,9 +71,15 @@ bash scripts/stage-release.sh ../sextant-candidate
 (cd ../sextant-candidate/artifacts && sha256sum -c SHA256SUMS)
 #+end_src
 
-=artifacts/= contains three revision-labelled source archives, the
+The script checks the server, Neovim module, extension manifest, lockfile
+and VSIX against the expected versions. Update the version constants in
+the script when preparing another release. Review the Markdown release
+bodies in =notes/= before publishing. They link to screenshots and
+documentation at the proposed tags, not the moving branches.
+
+=artifacts/= contains three versioned source archives, the
 versioned VSIX, =REVISIONS= and checksums. This is a rehearsal, not a
-version check or publication step. The hashes describe this particular
+publication step. The hashes describe this particular
 build. Do not publish =work/=: it contains disposable extractions, npm
 dependencies and local binaries. For client tests use
 =work/install/usr/bin/sextant=, =work/sextant.nvim= and
