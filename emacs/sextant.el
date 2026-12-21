@@ -43,6 +43,25 @@
 
 (defvar-local sextant--origin nil)
 
+(defun sextant--qualified-completion ()
+  "Let Eglot filter a qualified name on its symbol part only."
+  (when-let* ((bounds (bounds-of-thing-at-point 'symbol))
+              ((save-excursion (search-backward ":" (car bounds) t))))
+    ;; Eglot captures the symbol bounds for both filtering and insertion.
+    ;; Sextant's text edit starts after the package separator.
+    (with-syntax-table (copy-syntax-table (syntax-table))
+      (modify-syntax-entry ?: ".")
+      (eglot-completion-at-point))))
+
+(defun sextant--setup-completion ()
+  (if (and (derived-mode-p 'lisp-mode) (eglot-managed-p)
+           (plist-get (plist-get (eglot--capabilities (eglot-current-server)) :experimental)
+                      :sextant))
+      (add-hook 'completion-at-point-functions #'sextant--qualified-completion -10 t)
+    (remove-hook 'completion-at-point-functions #'sextant--qualified-completion t)))
+
+(add-hook 'eglot-managed-mode-hook #'sextant--setup-completion)
+
 (defun sextant--root (server)
   (file-truename (file-name-as-directory (project-root (eglot--project server)))))
 
