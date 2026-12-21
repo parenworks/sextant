@@ -9,7 +9,7 @@ the function that scheduled the work even after that function returned.
 
 ![Emacs showing a stopped function, its callers and an expanded live object](docs/screenshots/emacs-debug.png)
 
-See the [Emacs screenshot tour](docs/TOUR.md) for Eglot completion,
+See the [Emacs screenshot tour](docs/TOUR.org) for Eglot completion,
 live Dape inspection and a Lattice callback.
 
 From the extracted source directory on Linux with SBCL, Quicklisp, GNU

@@ -10,7 +10,7 @@ debugging and framework-aware development through open protocols.
 
 *Sextant 0.5.0* pairs with sextant.nvim 0.1.0 and the VS Code
 extension 0.1.0. Emacs and Vim clients are included. See the
-[[file:CHANGELOG.md][release notes]] and [[file:docs/TOUR.md][screenshot tour]].
+[[file:CHANGELOG.md][release notes]] and [[file:docs/TOUR.org][screenshot tour]].
 
 [[file:docs/screenshots/emacs-debug.png]]
 
@@ -35,7 +35,7 @@ in the suspended frame and supplies a replacement weight. Look for
 =Recovered: 36=. This is a real debugger session, not a recorded example.
 
 - [[file:docs/FIRST-SESSION.org][First session]]: installation, troubleshooting and the same recovery in your editor.
-- [[file:docs/TOUR.md][Sextant in Emacs]]: Eglot, Dape, live object inspection and Lattice handoffs.
+- [[file:docs/TOUR.org][Sextant in Emacs]]: Eglot, Dape, live object inspection and Lattice handoffs.
 - [[file:docs/DEBUGGING.org][Debugger guide]]: attach to a running image, trace calls and inspect live values.
 - [[file:docs/EXTENSIONS.org][Providers]]: add framework knowledge only when you need it.
 
