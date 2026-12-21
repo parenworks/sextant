@@ -57,27 +57,58 @@ def inspect_fetch(dap):
     dap.event("continued")
 
 
-def main():
+def inspect_callback(dap):
+    event = dap.event("stopped")
+    assert event["reason"] == "exception" and "VECTOR" in event["description"]
+    trace = dap.dap("sextant/inspectionTrace", threadId=event["threadId"])
+    top = trace["frames"][0]
+    assert top["name"] == "CONSUME-SECTION"
+    assert not any("FETCH-RESPONSE" in f["name"] for f in trace["frames"])
+    calls = trace["calls"]
+    consumer, = [c for c in calls if c.get("handoff")]
+    assert consumer["threadId"] == event["threadId"] and consumer["status"] == "active"
+    parent = next(c for c in calls if c["callId"] == consumer["parentId"])
+    assert parent["function"] == "JORY::SEND-LITERAL" and parent["status"] == "return"
+    assert parent["threadId"] != consumer["threadId"] and calls[0]["status"] == "return"
+    assert trace["requestId"] and all(c["requestId"] == trace["requestId"] for c in calls)
+    assert any(c["function"] == "JORY::PARSE-MIME" for c in calls)
+    assert all(not c["arguments"] and not c["returns"] for c in calls)
+    restart = next(r for r in trace["restarts"] if r["name"] == "ACCEPT-ABSENT")
+    dap.dap("sextant/invokeRestart", frameId=top["id"], index=restart["index"])
+    dap.event("continued")
+    print("PASS delayed consumer linked to completed Jory SEND-LITERAL on another thread, no snapshots")
+
+
+def run(async_consumer):
     command = ["sbcl", "--noinform", "--non-interactive", "--load", str(APP),
                "--end-toplevel-options", "--debug"]
+    functions = ["jory::" + fn for fn in FUNCTIONS]
+    capture = {"arguments": [0, 2], "returns": [0]}
+    if async_consumer:
+        command.append("--async")
+        functions.append("sextant-jory-demo::consume-section")
+        capture = {"arguments": [], "returns": []}
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as app:
         try:
             path = next(line.split()[1] for line in app.stdout if line.startswith("Socket: "))
             with process("--connect-runtime", path) as dap:
                 start(dap, launch=False)
-                dap.dap("sextant/setTrace", functions=["jory::" + fn for fn in FUNCTIONS],
-                        capture={"arguments": [0, 2], "returns": [0]})
+                dap.dap("sextant/setTrace", functions=functions, capture=capture)
                 app.stdin.write("\n")
                 app.stdin.flush()
-                inspect_fetch(dap)
+                if async_consumer:
+                    inspect_callback(dap)
+                else:
+                    inspect_fetch(dap)
             output = app.stdout.read()
             assert app.wait(timeout=5) == 0 and not Path(path).exists()
             assert "Accepted absent section 3" in output and "PASS synthetic FETCH" in output
-            print("PASS ACCEPT-ABSENT resumed the read-only FETCH and closed the private runtime")
+            print("PASS ACCEPT-ABSENT recovered the consumer and closed the private runtime")
         finally:
             if app.poll() is None:
                 app.kill()
 
 
 if __name__ == "__main__":
-    main()
+    run(False)
+    run(True)

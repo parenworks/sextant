@@ -307,6 +307,56 @@ def test_history(dap, paused):
     print("PASS selected snapshots, object identity vs copies, unwind, timing, source and ring rollover")
 
 
+def test_async(dap):
+    names = ["async-submit", "async-work", "async-finish"]
+    dap.dap("sextant/setTrace", functions=names, capture={"arguments": [0], "returns": [0]})
+    dap.dap("evaluate", context="repl", expression="(async-flow)")
+    worker = dap.event("stopped")["threadId"]
+    view = dap.dap("sextant/inspectionTrace", threadId=worker)
+    request = view["requestId"]
+    submit, work, nested, finish = view["calls"]
+    assert request and all(c["requestId"] == request for c in view["calls"] + view["events"])
+    assert submit["threadId"] != worker and submit["status"] == "return"
+    assert work["threadId"] == finish["threadId"] == worker
+    assert work["parentId"] == submit["callId"] and finish["parentId"] == nested["parentId"] == work["callId"]
+    assert [c.get("handoff", False) for c in view["calls"]] == [False, True, False, True]
+    assert work["startUs"] >= submit["startUs"] + submit["durationUs"]
+    assert any(m["callId"] == submit["callId"] and m["evidence"] == "sameObject"
+               for m in work["arguments"][0]["matches"])
+    assert finish["status"] == "active" and view["frames"][0]["name"] == "ASYNC-FINISH"
+    assert dap.dap("sextant/traceTree", requestId=request)["calls"] == view["calls"]
+    local = dap.dap("sextant/traceTree", threadId=worker, requestId=request)["calls"]
+    assert local[0]["parentMissing"] and len(local) == 3
+    assert dap.dap("sextant/trace", requestId=request)["events"] == view["events"]
+    all_calls = dap.dap("sextant/traceTree")["calls"]
+    roots = [c for c in all_calls if c["depth"] == 0]
+    assert len(roots) == 2 and roots[0]["requestId"] != roots[1]["requestId"]
+    owners = {c["callId"]: c["requestId"] for c in all_calls}
+    for call in all_calls:
+        for item in call["arguments"] + call["returns"]:
+            assert all(owners[m["callId"]] == call["requestId"] for m in item.get("matches", []))
+    report = dap.dap("evaluate", context="repl", frameId=view["frames"][0]["id"], expression=":trace")["result"]
+    assert "handoff" in report and all(f"request {request} " in line for line in report.splitlines())
+    dap.dap("continue", threadId=worker, singleThread=True)
+    dap.event("continued")
+    assert dap.event("stopped")["threadId"] == worker
+    clean = dap.dap("sextant/inspectionTrace", threadId=worker)
+    assert not clean.get("requestId") and len(clean["calls"]) == 1
+    assert not clean["calls"][0]["parentId"] and "matches" not in clean["calls"][0]["arguments"][0]
+    dap.dap("continue", threadId=worker, singleThread=True)
+    dap.event("continued")
+    assert ":FINISHED" in dap.event("output")["output"]
+    # The next log reuses call IDs. A queued token must not point into it.
+    dap.dap("sextant/setTrace", functions=names)
+    dap.dap("evaluate", context="repl", expression="""
+        (sextant.runtime:with-trace-context (*saved-context*)
+          (async-submit :expired))""")
+    assert ":EXPIRED" in dap.event("output")["output"]
+    expired, = dap.dap("sextant/traceTree")["calls"]
+    assert not expired["parentId"] and "requestId" not in expired and "handoff" not in expired
+    print("PASS async worker and event-loop handoffs, request isolation, unwind and stale tokens")
+
+
 def test_runtime():
     with subprocess.Popen(["sbcl", "--noinform", "--non-interactive", "--load", "tests/runtime.lisp"],
                           stdout=subprocess.PIPE, text=True) as application:
@@ -330,6 +380,7 @@ def test_runtime():
                 else:
                     assert payload["[0]"]["value"] == "17"
                 test_history(dap, tid)
+                test_async(dap)
                 dap.dap("sextant/setTrace", functions=["read-weight", "fixture-weight"])
                 dap.dap("evaluate", context="repl", expression="(read-weight 42)")
                 assert dap.event("output")["output"].strip() == "NIL"

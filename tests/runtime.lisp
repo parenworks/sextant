@@ -45,6 +45,41 @@
 (defun history-depth (n)
   (if (zerop n) 0 (1+ (history-depth (1- n)))))
 
+(defvar *saved-context* nil)
+
+(defun async-submit (payload)
+  (values payload (sextant.runtime:capture-trace-context)))
+
+(defun async-work (payload)
+  (async-submit payload)
+  (sextant.runtime:capture-trace-context))
+
+(defun async-finish (payload)
+  (declare (optimize (debug 3) (speed 0)))
+  (sextant.runtime:pause)
+  (length payload))
+
+(defun async-flow ()
+  ;; Both requests deliberately use the exact same object. Finish the second
+  ;; first, then reuse the same worker for another turn and for unscoped work.
+  (let* ((payload (copy-seq "shared"))
+         (first (sextant.runtime:with-trace-request () (nth-value 1 (async-submit payload))))
+         (second (sextant.runtime:with-trace-request () (nth-value 1 (async-submit payload)))))
+    (setf *saved-context* first)
+    (sb-thread:join-thread
+     (sb-thread:make-thread
+      (lambda ()
+        (catch 'cancel
+          (sextant.runtime:with-trace-context (second)
+            (async-work payload)
+            (throw 'cancel nil)))
+        (assert (not (sextant.runtime:capture-trace-context)))
+        (let ((next (sextant.runtime:with-trace-context (first) (async-work payload))))
+          (sextant.runtime:with-trace-context (next) (async-finish payload)))
+        (assert (not (sextant.runtime:capture-trace-context)))
+        (async-finish payload)
+        :finished)))))
+
 (let ((path (sextant.runtime:start))
       (hook sb-ext:*invoke-debugger-hook*))
   (unwind-protect

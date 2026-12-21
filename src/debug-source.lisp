@@ -234,15 +234,16 @@
          (thread (suspension-id stop))
          (condition (suspension-condition stop))
          (frames (suspension-frames stop))
-         (history (trace-records thread))
+         (request (trace-request-id *trace-log*))
+         (history (stop-trace-records thread request))
          (observations (make-hash-table :test 'eql))
-         (threads (make-hash-table)))
+         (scopes (make-hash-table)))
     (unless (or selected (json-get args "threadId")) (error "Select a frame or thread"))
     (when selected (get-live-frame stop selected))
     (when (and (json-get args "threadId") (not (eql thread (json-get args "threadId"))))
       (error "Frame does not belong to this thread"))
-    (setf (gethash thread threads) observations)
-    (let* ((tree (trace-tree (last history 48) threads))
+    (setf (gethash (or request thread) scopes) observations)
+    (let* ((tree (trace-tree (last history 48) scopes))
            (visible (loop for frame in frames
                           when (or (eq frame (first frames)) (application-frame-p frame)
                                    (eql selected (live-frame-id frame)))
@@ -253,6 +254,7 @@
         (setf (first (last page)) (get-live-frame stop selected)))
       (make-json-object
        "threadId" thread
+       "requestId" request
        "condition" (when condition (condition-summary condition))
        "conditionReference" (if condition (object-handle stop condition) 0)
        ;; Visit callers first so the innermost frame points back to its callers.

@@ -14,12 +14,51 @@
 
 (defstruct trace-log
   (lock (bt:make-lock "sextant-trace"))
+  (generation (gensym "TRACE"))
   (events (make-array 256 :initial-element nil))
   (origin (monotonic-us)) (cursor 0) (next-call 0) functions)
 
 (defvar *trace-log* nil)
 (defvar *parent-call* nil)
 (defvar *tracing-internal* nil)
+
+;; A delayed callback must not keep the recording, live frame or thread alive.
+(defstruct trace-context
+  (generation nil :read-only t) (request nil :read-only t)
+  (parent nil :read-only t) (handoff nil :read-only t))
+
+(defvar *trace-context* nil)
+
+(defun trace-request-id (log)
+  (when (and log *trace-context*
+             (eq (trace-log-generation log) (trace-context-generation *trace-context*)))
+    (trace-context-request *trace-context*)))
+
+(defun new-trace-request ()
+  (let ((log *trace-log*))
+    (when log
+      (make-trace-context :generation (trace-log-generation log) :request (handle-id)))))
+
+(defmacro sextant.runtime:with-trace-request (() &body body)
+  "Give BODY a fresh logical request when tracing is enabled, even on a reused worker."
+  `(let ((*trace-context* (new-trace-request)) (*parent-call* nil))
+     ,@body))
+
+(defun trace-parent (log)
+  (cond ((eq log (car *parent-call*)) (cdr *parent-call*))
+        ((trace-request-id log) (trace-context-parent *trace-context*))))
+
+(defun sextant.runtime:capture-trace-context ()
+  "Capture the current request and nearest traced caller, or NIL outside a request."
+  (let* ((log *trace-log*) (request (trace-request-id log)))
+    (when request
+      (make-trace-context :generation (trace-log-generation log) :request request
+                          :parent (trace-parent log) :handoff t))))
+
+(defmacro sextant.runtime:with-trace-context ((context) &body body)
+  "Run a callback with CONTEXT. A missing or expired token cannot inherit another request."
+  `(let ((*trace-context* ,context) (*parent-call* nil))
+     ,@body))
 
 (defun trace-label (value)
   (let ((s (handler-case (value-preview value) (error () "?"))))
@@ -37,7 +76,7 @@
         (destructuring-bind (path line column) location
           (make-json-object "path" path "line" (1+ line) "column" (1+ column)))))))
 
-(defun record-trace (log name source kind values selection start parent &optional call)
+(defun record-trace (log name source kind values selection start parent handoff &optional call)
   (let* ((*tracing-internal* t)
          (now (if call (trace-time-us log) start))
          (thread (thread-id sb-thread:*current-thread*))
@@ -58,6 +97,9 @@
                      "indices" (or (nreverse indices) (json-empty-array))
                      "values" (or (nreverse labels) (json-empty-array)))))
         (when source (push (cons "definition" source) event))
+        (when (trace-request-id log)
+          (push (cons "requestId" (trace-context-request *trace-context*)) event)
+          (when handoff (push (cons "handoff" t) event)))
         (when call (push (cons "durationUs" (- now start)) event))
         (setf (aref ring (mod i (length ring)))
               (make-trace-record :event event :witnesses (nreverse witnesses)))
@@ -72,17 +114,19 @@
           (apply original args)
           (let* ((start (trace-time-us log))
                  ;; A function can still be running when the trace is replaced.
-                 (parent (when (eq (car *parent-call*) log) (cdr *parent-call*)))
-                 (id (record-trace log name source "call" args arguments start parent))
+                 (parent (trace-parent log))
+                 (handoff (and (null *parent-call*) *trace-context*
+                               (trace-context-handoff *trace-context*)))
+                 (id (record-trace log name source "call" args arguments start parent handoff))
                  (*parent-call* (cons log id))
                  (normal nil))
             (unwind-protect
                  (let ((results (multiple-value-list (apply original args))))
                    (setf normal t)
-                   (record-trace log name source "return" results returns start parent id)
+                   (record-trace log name source "return" results returns start parent handoff id)
                    (values-list results))
               (unless normal
-                (record-trace log name source "unwind" nil nil start parent id))))))))
+                (record-trace log name source "unwind" nil nil start parent handoff id))))))))
 
 (defun stop-tracing ()
   (let ((log (shiftf *trace-log* nil)))
@@ -116,7 +160,7 @@
           (error (e) (stop-tracing) (error e)))))
     (make-json-object "functions" (or names (json-empty-array)))))
 
-(defun trace-records (&optional thread)
+(defun trace-records (&optional thread request)
   (let ((log *trace-log*))
     (when log
       (bt:with-lock-held ((trace-log-lock log))
@@ -124,15 +168,21 @@
               with end = (trace-log-cursor log)
               for i from (max 0 (- end (length ring))) below end
               for entry = (aref ring (mod i (length ring)))
-              when (or (null thread) (eql (json-get (trace-record-event entry) "threadId") thread))
+              for event = (trace-record-event entry)
+              when (and (or (null thread) (eql (json-get event "threadId") thread))
+                        (or (null request) (eql (json-get event "requestId") request)))
                 collect entry)))))
 
-(defun trace-events (&optional thread)
-  (mapcar #'trace-record-event (trace-records thread)))
+(defun stop-trace-records (thread request)
+  ;; A physical worker can also run work outside a request. Do not attribute
+  ;; its prior requests to an unrelated stop on that worker.
+  (if request (trace-records nil request)
+      (remove-if (lambda (record) (json-get (trace-record-event record) "requestId"))
+                 (trace-records thread))))
 
 (defun correlate-value (observations value entry role location)
   ;; Look up actual values, never the printed preview. Keep one recent witness
-  ;; per role, within this thread and response only. Identity is not data flow.
+  ;; per role, within this request or unscoped thread. Identity is not data flow.
   (let* ((previous (gethash value observations))
          (evidence (if (or (numberp value) (characterp value) (symbolp value))
                        "possible" "sameObject"))
@@ -164,15 +214,18 @@
                       item))))
         (json-empty-array))))
 
-(defun trace-tree (records &optional (threads (make-hash-table)))
+(defun trace-tree (records &optional (scopes (make-hash-table)))
   "Preorder rows keep deep recursion out of both protocol encoders.
 An evicted parent or entry is marked, never reconstructed by guessing."
   (let ((by-id (make-hash-table)) (children (make-hash-table)) roots rows)
     (dolist (record records)
       (let* ((event (trace-record-event record))
              (thread (json-get event "threadId"))
-             (observations (or (gethash thread threads)
-                               (setf (gethash thread threads) (make-hash-table :test 'eql))))
+             ;; Thread and request IDs come from the same non-reusing allocator.
+             (request (json-get event "requestId"))
+             (scope (or request thread))
+             (observations (or (gethash scope scopes)
+                               (setf (gethash scope scopes) (make-hash-table :test 'eql))))
              (id (json-get event "callId"))
              (parent (json-get event "parentId"))
              (kind (json-get event "kind"))
@@ -186,6 +239,8 @@ An evicted parent or entry is marked, never reconstructed by guessing."
                      "status" "active" "arguments" (json-empty-array) "returns" (json-empty-array)))
           (when (json-get event "definition")
             (push (cons "definition" (json-get event "definition")) row))
+          (when request (push (cons "requestId" request) row))
+          (when (json-get event "handoff") (push (cons "handoff" t) row))
           (unless entering (push (cons "entryMissing" t) row))
           (setf (gethash id by-id) row)
           (if parent (push id (gethash parent children)) (push id roots)))
@@ -223,11 +278,14 @@ An evicted parent or entry is marked, never reconstructed by guessing."
     (unless functions (error "Select a function to trace"))
     (set-traced-functions (nreverse functions) capture)))
 
-(defun trace-report (thread)
+(defun trace-report (&optional thread)
   (with-output-to-string (stream)
-    (dolist (event (trace-events thread))
-      (let ((labels (json-get event "values")))
-        (format stream "~D [~D] #~D ~A ~A ~{~A~^, ~}~%"
+    (dolist (record (if thread (stop-trace-records thread (trace-request-id *trace-log*))
+                        (trace-records)))
+      (let* ((event (trace-record-event record))
+             (labels (json-get event "values")))
+        (format stream "~D [~D] ~@[request ~D ~]~:[~;handoff ~]#~D ~A ~A ~{~A~^, ~}~%"
                 (json-get event "seq") (json-get event "threadId")
+                (json-get event "requestId") (json-get event "handoff")
                 (json-get event "callId") (json-get event "kind")
                 (json-get event "function") (when (listp labels) labels))))))

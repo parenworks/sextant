@@ -87,10 +87,11 @@ means a scalar (number, character or symbol, including NIL) compared EQL.
 It is a candidate, not proof of where a binding was assigned. Two strings
 with identical contents but different identities do not get linked.
 
-The inspector considers live callers and recorded observations on the same
-thread, keeping a recent link per role (binding, argument, return). It does
-not establish assignment direction, track arbitrary copies or cross async
-boundaries. An unrelated earlier request on the same thread can match.
+The inspector compares live callers with recorded observations in the
+same explicit request, keeping a recent link per role (binding, argument,
+return). Without a request it uses unscoped observations on that thread.
+Unrelated unscoped work on a reused thread can therefore match. A link
+does not establish assignment direction or track arbitrary copies.
 Historical comparisons use weak references, skipped for stack-allocated
 objects. Collection can remove a link without removing the text preview.
 
@@ -148,7 +149,8 @@ With the application functions already loaded, use the DAP REPL:
 
 The first command replaces the selection and clears history. Reproduce the
 issue, then use =:trace= for recent entry, return and non-local exit records.
-With a selected frame, results are limited to its thread. Trace output is a
+With a selected frame, results are limited to its request, or to unscoped
+work on its thread when there is no request. Trace output is a
 snapshot (256 events, up to 12 summaries per event, 160 characters each),
 not live objects. Opt in only for functions whose arguments can be recorded.
 Wrapping global function definitions affects other threads, can perturb
@@ -170,6 +172,45 @@ structure, source and timing. Without options, the original first-12
 preview behavior is unchanged. The selection does not hide live locals,
 source snippets, conditions or application output. Use only trusted,
 non-sensitive inputs. No snapshot is an object handle.
+
+* Following asynchronous requests
+
+Enable tracing before the request starts. For example, use
+=:trace --arguments= my-app::submit my-app::consume= to record the
+relationship without recording arguments or results. Put the request
+boundary *outside* the traced entry so its call event belongs to the
+request. Capture inside the submitting call, before enqueueing:
+
+#+begin_src lisp
+(defun submit (job)
+  (let ((context (sextant.runtime:capture-trace-context)))
+    (enqueue (lambda ()
+               (sextant.runtime:with-trace-context (context)
+                 (sextant.runtime:with-debugging
+                   (consume job)))))))
+
+(sextant.runtime:with-trace-request ()
+  (submit job))
+#+end_src
+
+Here =enqueue= is the application's scheduler. Pass the token explicitly
+at each hop, including callbacks on the same event loop. The token holds
+only the recording identity and IDs, not the job, stack, thread or log.
+It can be shared by several callbacks. Dynamic bindings are restored on
+return and non-local exit. Capture returns NIL without an active traced
+request. A NIL token, or one invalidated by trace replacement, =:untrace=
+or detach, runs the body without a request or inherited parent. Normal
+global tracing of selected functions still applies.
+
+The inspector shows a request number beside the current thread. In the
+history, =[handoff to thread N]= marks a call reached through the token.
+Use =^= to visit the nearest recorded submitter. It may already have
+returned; its duration does not include subsequent callback execution.
+Without a traced submitter the handoff is a root. Only the stopped
+thread supplies live frames and restarts. Other threads supply recorded
+events, never live handles. The 256-event ring is shared by all requests.
+This is in-process correlation, not automatic queue instrumentation or a
+cross-process trace. A request filter is not an access control boundary.
 
 * Offline Jory exercise
 
@@ -203,6 +244,20 @@ definition. The message vector is shared; the NIL is only a possible
 match. Run =:restarts= and use =:restart N= for ACCEPT-ABSENT to complete
 the same FETCH. Omit =--debug= for a passing run without a debugger.
 
+To see the same consumer fail *after* FETCH has returned, add =--async=
+after =--debug= and use this trace instead:
+
+#+begin_example
+:trace --arguments= jory::dispatch-command jory::send-literal sextant-jory-demo::consume-section
+#+end_example
+
+The fixture captures a token when Jory emits the absent section. The
+session stays on the original thread. A separate worker runs the delayed
+consumer. Press =^= on CONSUME-SECTION to visit the completed SEND-LITERAL
+that queued it, then use ACCEPT-ABSENT on the live worker. No historical
+values are needed. This simulates a scheduling boundary in the fixture,
+not a change to Jory or Valis.
+
 * Protocol and limits (Sextant extensions v1)
 
 Prioritise standard DAP: =initialize=, =attach= or =launch=, breakpoint
@@ -227,9 +282,9 @@ and =count= (maximum 256 per response). Optimized-out values may be absent.
 | sextant/restarts | frameId | restarts: array of index, name, description |
 | sextant/invokeRestart | frameId, index, arguments (optional JSON array) | resumes via the chosen Lisp restart |
 | sextant/setTrace | functions: array of loaded names, empty to clear; optional capture | functions |
-| sextant/trace | optional threadId | events: seq, threadId, callId, parentId, kind, function, indices, values, timeUs |
-| sextant/traceTree | optional threadId | calls: preorder rows for all retained events |
-| sextant/inspectionTrace | frameId or threadId | threadId, condition, conditionReference, frames, hiddenFrames, events, calls, restarts |
+| sextant/trace | optional threadId, requestId | events: seq, threadId, callId, parentId, kind, function, indices, values, timeUs |
+| sextant/traceTree | optional threadId, requestId | calls: preorder rows for matching retained events |
+| sextant/inspectionTrace | frameId or threadId | threadId, requestId, condition, conditionReference, frames, hiddenFrames, events, calls, restarts |
 | sextant/inlineValues | frameId, path, text, optional LSP range | values: LSP InlineValueText array |
 
 =sextant/inspectionTrace= runs on the suspended thread. Prefer a frame ID
@@ -241,7 +296,12 @@ may include a zero-based UTF-16 LSP =bindingRange= or =matchesDatum: true=.
 =moreBindings= indicates omitted locals. Use standard DAP =variables= to
 expand =conditionReference= or any positive =variablesReference=. The
 response also lists the last 12 raw events, a tree built from the last
-48 events for this thread, and up to 16 restart names and indices.
+48 events for this request (or unscoped thread), and up to 16 restart
+names and indices. The inspector returns a numeric =requestId= or null.
+Scoped events and rows include =requestId= and, on the first traced
+level under a restored context, =handoff: true=. To include all workers
+in =sextant/trace= or =sextant/traceTree= pass only =requestId=. If both
+filters are set they must both match.
 Use =sextant/trace=, =sextant/traceTree= or =sextant/restarts=
 for the full available lists. No source forms are evaluated by this request.
 

@@ -129,11 +129,14 @@
          (site (plist-get call :definition))
          (id (plist-get call :callId)))
     (insert-text-button
-     (format "%s%s #%d %s  %s%s%s%s%s"
+     (format "%s%s #%d %s  %s%s%s%s%s%s"
              indent (if open "[-]" "[+]") id (plist-get call :function)
              (plist-get call :status)
              (mapconcat (lambda (item) (concat " " (plist-get item :value))) (plist-get call :returns) "")
              (if duration (format "  %d us" duration) "")
+             (if (plist-get call :requestId)
+                 (format "  [%sthread %d]" (if (plist-get call :handoff) "handoff to " "")
+                         (plist-get call :threadId)) "")
              (if (plist-get call :entryMissing) "  [entry expired]" "")
              (if (plist-get call :parentMissing) "  [parent outside view]" ""))
      'face 'font-lock-function-name-face 'follow-link t
@@ -157,6 +160,7 @@
          (restarts (plist-get body :restarts)))
     (erase-buffer)
     (insert (propertize (format "LIVE  Thread %d" (plist-get body :threadId)) 'face 'bold)
+            (if (plist-get body :requestId) (format "  Request %d" (plist-get body :requestId)) "")
             "    RET inspect   g refresh   q close\n")
     (when sextant-trace--condition (sextant-trace--value sextant-trace--condition 0))
     (seq-doseq (frame (plist-get body :frames)) (sextant-trace--frame frame))

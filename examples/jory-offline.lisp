@@ -33,10 +33,19 @@
       :report "Accept the missing section and finish the FETCH response."
       (format t "Accepted absent section ~D~%" section))))
 
-(defun exercise (index debug)
+(defun deferred-consumer ()
+  ;; Capture while SEND-LITERAL is still on the stack. Only the synthetic
+  ;; consumer moves to another worker, never the session or its source.
+  (let ((context (sextant.runtime:capture-trace-context)))
+    (lambda ()
+      (sextant.runtime:with-trace-context (context)
+        (sextant.runtime:with-debugging (consume-section 3 nil))))))
+
+(defun exercise (index debug async)
   (let* ((key (format nil "~64,'0D-~64,'0D" 1 2))
          (message (synthetic-message))
          (output (make-string-output-stream))
+         (pending nil)
          (source (jory::make-source
                   :principal "fixture" :index index
                   :list-entries (lambda () (list key))
@@ -50,7 +59,8 @@
                    :send (lambda (bytes)
                            (let ((chunk (sb-ext:octets-to-string bytes :external-format :ascii)))
                              (when (and debug (equal chunk "BODY[3] NIL"))
-                               (consume-section 3 nil))
+                               (if async (setf pending (deferred-consumer))
+                                   (consume-section 3 nil)))
                              (write-string chunk output))))))
     (unwind-protect
          (progn
@@ -66,9 +76,14 @@
              (assert (sextant.runtime:attached-p)))
            (let ((command (c3po-imap:crlf
                            "c UID FETCH 1 (ENVELOPE BODYSTRUCTURE BODY.PEEK[2] BODY.PEEK[3])")))
-             (sextant.runtime:with-debugging
-               (jory:session-received session (subseq command 0 13))
-               (jory:session-received session (subseq command 13))))
+             (flet ((receive-command ()
+                      (sextant.runtime:with-debugging
+                        (jory:session-received session (subseq command 0 13))
+                        (jory:session-received session (subseq command 13)))))
+               (if async (sextant.runtime:with-trace-request () (receive-command))
+                   (receive-command))))
+           (when pending
+             (sb-thread:join-thread (sb-thread:make-thread pending :name "Synthetic section consumer")))
            (let ((wire (get-output-stream-string output)))
              (dolist (expected '("UID 1" "ENVELOPE" "Synthetic fixture" "BODYSTRUCTURE"
                                  "\"MIXED\"" "BODY[2] {11}" "second part" "BODY[3] NIL"
@@ -81,4 +96,5 @@
 (uiop:with-temporary-file (:stream stream :pathname index :prefix "sextant-jory-" :type "idx")
   (write-line "1" stream)
   :close-stream
-  (exercise index (member "--debug" (uiop:command-line-arguments) :test #'equal)))
+  (let ((args (uiop:command-line-arguments)))
+    (exercise index (member "--debug" args :test #'equal) (member "--async" args :test #'equal))))
