@@ -16,6 +16,7 @@
 (defvar-local sextant-trace--connection nil)
 (defvar-local sextant-trace--body nil)
 (defvar-local sextant-trace--condition nil)
+(defvar-local sextant-trace--locations nil)
 
 (define-derived-mode sextant-trace-mode special-mode "Live Trace"
   "RET selects a frame or toggles a value.  TAB visits the next button."
@@ -49,16 +50,34 @@
                (plist-put item :children (plist-get body :variables))
                (sextant-trace--render)))))))))
 
-(defun sextant-trace--matches (item)
-  (mapconcat
-   (lambda (match)
-     (format "  [%s: %s]"
-             (if (equal (plist-get match :evidence) "sameObject") "same object" "possible")
-             (if (plist-get match :frameId)
-                 (format "%s in frame %d" (plist-get match :name) (plist-get match :frameId))
-               (format "#%d %s[%d]" (plist-get match :callId)
-                       (plist-get match :role) (plist-get match :index)))))
-   (plist-get item :matches) ""))
+(defun sextant-trace--follow (target)
+  "Find TARGET in this inspection only, without selecting another DAP frame."
+  (when-let* ((id (and (not (eq (car target) 'binding)) (car target)))
+              (call (seq-find (lambda (row) (equal (plist-get row :callId) id))
+                              (plist-get sextant-trace--body :calls)))
+              ((not (plist-get call :open))))
+    (plist-put call :open t)
+    (sextant-trace--render))
+  (let ((pos (gethash target sextant-trace--locations)))
+    (unless pos (user-error "Matched value is outside this inspection"))
+    (goto-char pos)))
+
+(defun sextant-trace--insert-matches (item)
+  (seq-doseq (match (plist-get item :matches))
+    (let* ((frame (plist-get match :frameId))
+           (name (plist-get match :name))
+           (id (plist-get match :callId))
+           (role (plist-get match :role))
+           (index (plist-get match :index))
+           (target (if frame (list 'binding frame name) (list id role index))))
+      (insert "  ")
+      (insert-text-button
+       (format "[%s: %s]"
+               (if (equal (plist-get match :evidence) "sameObject") "same object" "possible")
+               (if frame (format "%s in frame %d" name frame)
+                 (format "#%d %s[%d]" id role index)))
+       'follow-link t 'help-echo "Go to this observation in the trace"
+       'action (lambda (_) (sextant-trace--follow target))))))
 
 (defun sextant-trace--value (item indent)
   (let* ((children (plist-get item :children))
@@ -73,7 +92,8 @@
                             'face (if (or match (eq item sextant-trace--condition)) 'error 'link)
                             'action (lambda (_) (sextant-trace--toggle item)))
       (insert (propertize label 'face (if match 'error 'default))))
-    (insert (propertize (sextant-trace--matches item) 'face 'shadow) "\n")
+    (sextant-trace--insert-matches item)
+    (insert "\n")
     (when children
       (seq-doseq (child (seq-take children 32))
         (sextant-trace--value child (+ indent 4)))
@@ -94,7 +114,9 @@
     (when-let* ((expr (plist-get frame :expression)))
       (insert "  " (propertize (replace-regexp-in-string "[\n\r\t ]+" " " expr)
                                'face 'font-lock-comment-face) "\n"))
-    (seq-doseq (item (plist-get frame :bindings)) (sextant-trace--value item 2))
+    (seq-doseq (item (plist-get frame :bindings))
+      (puthash (list 'binding id (plist-get item :name)) (point) sextant-trace--locations)
+      (sextant-trace--value item 2))
     (when (plist-get frame :moreBindings) (insert "  More locals in Dape\n"))))
 
 (defun sextant-trace--call-at-point ()
@@ -152,8 +174,11 @@
                         "No definition available")))
       (dolist (group '((:arguments . "argument") (:returns . "return")))
         (seq-doseq (item (plist-get call (car group)))
-          (insert (format "%s    %s[%d] = %s%s\n" indent (cdr group) (plist-get item :index)
-                          (plist-get item :value) (sextant-trace--matches item))))))
+          (puthash (list id (cdr group) (plist-get item :index)) (point) sextant-trace--locations)
+          (insert (format "%s    %s[%d] = %s" indent (cdr group) (plist-get item :index)
+                          (plist-get item :value)))
+          (sextant-trace--insert-matches item)
+          (insert "\n"))))
     (add-text-properties start (point) (list 'sextant-call call 'sextant-call-id id))))
 
 (defun sextant-trace--render ()
@@ -163,6 +188,7 @@
          (calls (plist-get body :calls))
          (restarts (plist-get body :restarts)))
     (erase-buffer)
+    (setq sextant-trace--locations (make-hash-table :test #'equal))
     (insert (propertize (format "LIVE  Thread %d" (plist-get body :threadId)) 'face 'bold)
             (if (plist-get body :requestId) (format "  Request %d" (plist-get body :requestId)) "")
             "    RET inspect   g refresh   q close\n")

@@ -8,6 +8,36 @@
       (accept-process-output nil 0.05))
     (should (funcall predicate))))
 
+(ert-deftest sextant-inspection-links ()
+  (with-temp-buffer
+    (sextant-trace-mode)
+    (setq sextant-trace--body
+          (copy-tree
+           '(:threadId 2 :hiddenFrames 0
+             :frames ((:id 4 :name "CONSUME"
+                       :bindings ((:name "DATA" :value "NIL" :variablesReference 0
+                                   :matches ((:evidence "possible" :callId 4 :role "return" :index 2)
+                                             (:evidence "sameObject" :frameId 7 :name "QUEUE")))))
+                      (:id 7 :name "WORKER"
+                       :bindings ((:name "QUEUE" :value "#<QUEUE>" :variablesReference 0))))
+             :calls ((:callId 4 :depth 0 :function "FIND" :status "return" :startUs 3
+                      :arguments ((:index 2 :value "NIL"))
+                      :returns ((:index 2 :value "NIL")))))))
+    (sextant-trace--render)
+    (search-forward "[possible:")
+    (push-button)
+    (should (looking-at-p " +return\\[2\\] = NIL"))
+    (goto-char (point-min))
+    (search-forward "[same object:")
+    (push-button)
+    (should (looking-at-p " +QUEUE ="))
+    ;; A refreshed inspection cannot use the previous buffer's row positions.
+    (plist-put sextant-trace--body :calls nil)
+    (sextant-trace--render)
+    (goto-char (point-min))
+    (search-forward "[possible:")
+    (should-error (push-button) :type 'user-error)))
+
 (ert-deftest sextant-dape-live-frame ()
   (let ((sextant-program (getenv "SEXTANT"))
         (dape-stopped-hook nil)

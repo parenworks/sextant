@@ -98,6 +98,12 @@ method change to a generic function or calls already inlined by the compiler.
 
 ** Reading value links
 
+In Emacs, use TAB and Enter on a match to jump to the referenced binding,
+argument or return in the inspector. A collapsed call opens automatically.
+This does not change the selected evaluation frame or request fresh values.
+On a recorded value, =o= then visits that call's definition. If the target
+is outside the current inspection the jump reports that instead of guessing.
+
 An annotation such as =[same object: BOARD in frame 8]= means the inspector
 verified object identity, not just identical previews. The object may have
 changed since the snapshot. A label such as =[possible: #1 return[0]]=
