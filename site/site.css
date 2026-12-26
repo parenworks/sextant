@@ -87,8 +87,8 @@ ol {padding:1.65rem 0;list-style:none;counter-reset:line 8;color:#e1ebf0}
 .inspection .success {color:var(--mint)}
 .inspection p {font-size:.96rem;max-width:35ch}
 .inspection .primary,.inspection .secondary {margin-top:1.4rem}
-.inspection .primary {color:var(--night);background:var(--signal)}
-.inspection .primary:hover {background:var(--warm)}
+.night .primary {color:var(--night);background:var(--signal)}
+.night .primary:hover {background:var(--warm)}
 .secondary {border:1px solid #7592a6;padding:.78rem 1rem}
 .secondary:hover {background:#25475e}
 .options {gap:.6rem;flex-wrap:wrap}

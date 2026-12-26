@@ -18,6 +18,12 @@ In Emacs with Dape, the error and the live value of =WEIGHT= appear
 beside the source. Expand =PROJECT=, compare its identity in the caller
 and choose the application's =USE-WEIGHT= restart without leaving the stop.
 
+** Community and support
+
+[[https://web.libera.chat/#paren.works][Join the conversation]] in =#paren.works= on Libera.Chat. Ask about editor
+setup, debugging Lisp or a project of your own. No installation required.
+For reproducible bugs, use [[https://github.com/parenworks/sextant/issues][GitHub Issues]] and include your editor and Lisp versions.
+
 ** Start here
 
 On Linux, install GNU Make, SBCL and [[https://www.quicklisp.org/][Quicklisp]]. From this source directory:
