@@ -1,0 +1,34 @@
+#+title: Sextant public website
+
+* Preview
+
+This is an independent Common Lisp / Fluxion application. It does not
+load Sextant, start a debug adapter or run visitor-supplied code. Use
+SBCL with Quicklisp and a sibling Fluxion checkout (tested on =a615ea9=).
+Set =FLUXION_ROOT= to override the checkout directory. From =site/=:
+
+#+begin_src sh
+PORT=25414 sbcl --noinform --non-interactive --load server.lisp
+#+end_src
+
+The default listener is =127.0.0.1:5314=. Only the interactive walkthrough
+needs JavaScript. Each browser session has its own step, held in memory.
+It shows a simplified version of [[file:../tests/debug-fixture.lisp][the debugger fixture]]. The source view
+and locals are illustrative. Choosing a weight runs a bounded calculation
+with a real =TYPE-ERROR= and =USE-WEIGHT= restart within one request.
+For the actual debugger, run =make demo= from the main checkout.
+
+* Release checks
+
+Set =SEXTANT_SITE_BUILD= to an absolute destination when loading
+=server.lisp= to build a standalone image. Start the image from =site/=
+with the CSS, SVGs, bundled fonts and =../docs/screenshots/emacs-debug.png=
+in place. Rebuild the image after changing the HTML or Lisp.
+
+#+begin_src sh
+uv run --no-project --with playwright python check.py http://127.0.0.1:25414
+#+end_src
+
+The example systemd and Caddy configurations assume a dedicated
+=sextant-site= user and an executable at =/opt/sextant-site/current/site/server=.
+The project website needs no editor settings, workspace or developer credentials.

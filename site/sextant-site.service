@@ -1,0 +1,29 @@
+[Unit]
+Description=Sextant public website
+After=network.target
+
+[Service]
+Type=exec
+User=sextant-site
+Group=sextant-site
+WorkingDirectory=/opt/sextant-site/current/site
+ExecStart=/opt/sextant-site/current/site/server
+Environment=PORT=5314
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
